@@ -194,11 +194,22 @@ Check("the button flashes for the ready Salt Shaker", IsFlashing())
 Click()
 local text = ListText()
 Check("a click shows the list", text:find("Profession cooldowns", 1, true) and text:find("Salt Shaker | Ready", 1, true)
-  and text:find("Dedicated Study | 21h", 1, true), text)
+  and text:find("Dedicated Study | 22h 0m", 1, true), text)
 Advance(1)
 Check("and stops the flashing", not IsFlashing())
 Click()
 Check("a second click hides the list", ListText() == "")
+
+-- Under two hours left is still cooling down (in game it showed "Ready" with 31 min left).
+spellCd[1225469] = { startTime = clock - (23 * 3600 - 31 * 60), duration = 23 * 3600 }
+Fire("SPELL_UPDATE_COOLDOWN")
+Advance(2)
+study = Mine().s1225469
+Check("Dedicated Study with 31 min left isn't ready", study.e > Now() and math.abs(study.e - Now() - 31 * 60) <= 5,
+  study.e - Now())
+Click()
+Check("the list shows its time left", ListText():find("Dedicated Study | 31m", 1, true), ListText())
+Click()
 
 -- 2. Alchemy: shared transmutes become one line; a 1-hour one and a no-cooldown one don't show.
 profession = { name = "Alchemy", recipes = {
@@ -253,6 +264,18 @@ Check("a recipe with a charge left isn't cooling down", Mine().r90001 == nil)
 local wrapped = Mine().r90002
 Check("a cooldown read 1193 hours too long is corrected", wrapped and math.abs(wrapped.e - (Now() + 3 * 3600)) <= 2,
   wrapped and (wrapped.e - Now()))
+
+-- A tracked transmute with half an hour left is still cooling down.
+profession.recipes[17187].cd = 1800
+profession.recipes[17563].cd = 1800
+Fire("TRADE_SKILL_LIST_UPDATE")
+Advance(1)
+Check("a transmute line with 30 min left counts down", Mine().r17187.e > Now()
+  and math.abs(Mine().r17187.e - Now() - 1800) <= 60, Mine().r17187.e - Now())
+profession.recipes[17187].cd = 40 * 3600
+profession.recipes[17563].cd = 40 * 3600
+Fire("TRADE_SKILL_LIST_UPDATE")
+Advance(1)
 
 -- 5. Time passes: the transmute is ready, the button flashes until clicked.
 profession = nil

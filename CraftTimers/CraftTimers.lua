@@ -2,7 +2,7 @@
 --
 -- Recipe cooldowns can only be read while one of your own professions is open, so they're
 -- read when it opens and after each craft. Every learned recipe on a cooldown of two hours or
--- more is recorded with the server time it ends. Recipes that end at the same moment share a
+-- more gets a line, with the server time it ends. Recipes that end at the same moment share a
 -- cooldown (transmutes, say) and become one line. A few cooldowns that aren't recipes are read
 -- whenever the character has them: the Salt Shaker in your bags, and the Dedicated Study
 -- talent. A line stays after its cooldown ends and shows "Ready".
@@ -13,7 +13,9 @@
 -- A minimap button flashes while something is ready that you haven't looked at yet. A click
 -- shows the list and counts everything ready as seen.
 
-local MIN_COOLDOWN = 2 * 3600 -- shorter ones (Iron to Gold, 1 hour) would flash all day
+-- A recipe needs a cooldown at least this long to get a line; shorter ones (Iron to Gold, 1 hour)
+-- would flash all day. A line, once there, counts down to the end however short what's left is.
+local MIN_COOLDOWN = 2 * 3600
 local GETTIME_WRAP = 2 ^ 32 / 1000 -- see Unwrap
 local SHARED_WINDOW = 5 -- seconds: recipes ending this close together share one cooldown
 local SAME_END = 60 -- seconds: a reading this close to the recorded end is the same cooldown
@@ -222,6 +224,17 @@ local function ScanRecipes()
 	local T = C_TradeSkillUI
 	local now = Now()
 	local ids, complete = RecipeIDs()
+	local cds = Mine()
+	-- Recipes already on a line count however little time they have left; MIN_COOLDOWN only
+	-- decides which new ones get a line.
+	local tracked = {}
+	for _, entry in pairs(cds) do
+		if entry.p == profession and entry.m then
+			for _, recipeID in ipairs(entry.m) do
+				tracked[recipeID] = true
+			end
+		end
+	end
 	local groups, learned, cooling = {}, {}, {}
 	for _, recipeID in ipairs(ids) do
 		local info = Try(T.GetRecipeInfo, recipeID)
@@ -231,8 +244,10 @@ local function ScanRecipes()
 			local hasCharge = (tonumber(maxCharges) or 0) > 0 and (tonumber(charges) or 0) > 0
 			if type(cd) == "number" and not IsHidden(cd) and not hasCharge then
 				cd = Unwrap(cd)
-				if cd >= MIN_COOLDOWN then
+				if cd > 0 then
 					cooling[recipeID] = true
+				end
+				if cd >= MIN_COOLDOWN or (cd > 0 and tracked[recipeID]) then
 					local ends = now + math.floor(cd + 0.5)
 					local group
 					for _, g in ipairs(groups) do
@@ -252,7 +267,6 @@ local function ScanRecipes()
 		end
 	end
 
-	local cds = Mine()
 	local changed = false
 	for _, g in ipairs(groups) do
 		table.sort(g.ids)
@@ -313,7 +327,7 @@ local function ScanItems()
 			local start, duration = Try(C_Container and C_Container.GetItemCooldown, itemID)
 			local left = Remaining(start, duration)
 			if left then
-				local ends = left >= MIN_COOLDOWN and EndsIn(old, left, now) or ReadyEnds(old, now)
+				local ends = left > 0 and EndsIn(old, left, now) or ReadyEnds(old, now)
 				local name = Try(C_Item.GetItemNameByID, itemID) or (old and old.n) or ("Item " .. itemID)
 				changed = Put(cds, id, { n = name, i = Try(C_Item.GetItemIconByID, itemID), e = ends, p = profession })
 					or changed
@@ -352,7 +366,7 @@ local function ScanSpells()
 			local info = Try(C_Spell.GetSpellCooldown, spellID)
 			local left = type(info) == "table" and Remaining(info.startTime, info.duration)
 			if left then
-				local ends = left >= MIN_COOLDOWN and EndsIn(old, left, now) or ReadyEnds(old, now)
+				local ends = left > 0 and EndsIn(old, left, now) or ReadyEnds(old, now)
 				changed = Put(cds, id, { n = Try(C_Spell.GetSpellName, spellID) or spell.name,
 					i = Try(C_Spell.GetSpellTexture, spellID), e = ends, p = spell.profession }) or changed
 			end
@@ -410,16 +424,21 @@ end
 ---------------------------------------------------------------------------------------------
 -- Minimap button and list
 
+-- Time left, rounded up in its smallest unit like the game's own cooldown text ("27 min" with
+-- 26:30 left): "45s", "27m", "3h 13m", "2d 5h".
 local function Left(seconds)
-	local floor = math.floor
-	if seconds >= 86400 then
-		return ("%dd %dh"):format(floor(seconds / 86400), floor(seconds % 86400 / 3600))
-	elseif seconds >= 3600 then
-		return ("%dh %dm"):format(floor(seconds / 3600), floor(seconds % 3600 / 60))
-	elseif seconds >= 60 then
-		return ("%dm"):format(floor(seconds / 60))
+	local floor, ceil = math.floor, math.ceil
+	if ceil(seconds) < 60 then
+		return ("%ds"):format(ceil(seconds))
 	end
-	return "<1m"
+	local minutes = ceil(seconds / 60)
+	if minutes < 60 then
+		return ("%dm"):format(minutes)
+	elseif minutes < 24 * 60 then
+		return ("%dh %dm"):format(floor(minutes / 60), minutes % 60)
+	end
+	local hours = ceil(seconds / 3600)
+	return ("%dd %dh"):format(floor(hours / 24), hours % 24)
 end
 
 local function Colored(char)
