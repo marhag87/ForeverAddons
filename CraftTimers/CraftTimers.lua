@@ -456,29 +456,41 @@ button:SetFrameLevel(8)
 button:RegisterForClicks("AnyUp")
 button:RegisterForDrag("LeftButton")
 button:SetHighlightTexture("Interface\\Minimap\\UI-Minimap-ZoomButton-Highlight")
+-- The usual minimap button, laid out so the ring, background, icon and glow all share the
+-- button's centre (LibDBIcon's retail sizes; its Classic ones, offsets from the top left, left
+-- the glow off centre).
 local background = button:CreateTexture(nil, "BACKGROUND")
-background:SetSize(20, 20)
+background:SetSize(24, 24)
 background:SetTexture("Interface\\Minimap\\UI-Minimap-Background")
-background:SetPoint("TOPLEFT", 7, -5)
+background:SetPoint("CENTER")
 local icon = button:CreateTexture(nil, "ARTWORK")
-icon:SetSize(17, 17)
+icon:SetSize(18, 18)
 icon:SetTexture(ICON)
-icon:SetPoint("TOPLEFT", 7, -6)
+icon:SetPoint("CENTER")
 local border = button:CreateTexture(nil, "OVERLAY")
-border:SetSize(53, 53)
+border:SetSize(50, 50)
 border:SetTexture("Interface\\Minimap\\MiniMap-TrackingBorder")
 border:SetPoint("TOPLEFT")
+-- The glow Forever's own calendar button flashes for pending invites, sized so it starts right
+-- at the button's ring (56 left a dark gap between them). 1.0.0-1.0.2 used the zoom-button
+-- highlight inside the button's square: barely visible.
+-- The glow image isn't centred in its file (Blizzard nudges it 2 pixels on the calendar
+-- button): 1 pixel up centres it on the ring, found in game with /ct glow, which can still
+-- change it. PlaceGlow applies them.
+local GLOW_SIZE, GLOW_X, GLOW_Y = 40, 0, 1
 local glow = button:CreateTexture(nil, "OVERLAY", nil, 7)
-glow:SetTexture("Interface\\Minimap\\UI-Minimap-ZoomButton-Highlight")
+glow:SetTexture("Interface\\Calendar\\EventNotificationGlow")
 glow:SetBlendMode("ADD")
-glow:SetAllPoints()
+glow:SetSize(GLOW_SIZE, GLOW_SIZE)
+glow:SetPoint("CENTER", button, "CENTER", GLOW_X, GLOW_Y)
 glow:Hide()
+local previewUntil = 0 -- GetTime() a /ct glow preview ends
 local pulse = glow:CreateAnimationGroup()
 pulse:SetLooping("BOUNCE")
 local fade = pulse:CreateAnimation("Alpha")
-fade:SetFromAlpha(0.1)
+fade:SetFromAlpha(0.15)
 fade:SetToAlpha(1)
-fade:SetDuration(0.7)
+fade:SetDuration(0.6)
 button:Hide()
 
 local list = CreateFrame("GameTooltip", "CraftTimersList", UIParent, "GameTooltipTemplate")
@@ -486,6 +498,18 @@ list:Hide()
 table.insert(UISpecialFrames, "CraftTimersList") -- Escape closes it
 
 local atan2 = math.atan2 or math.atan
+
+local function GlowSettings()
+	local g = type(db.glow) == "table" and db.glow or {}
+	return tonumber(g.x) or GLOW_X, tonumber(g.y) or GLOW_Y, tonumber(g.size) or GLOW_SIZE
+end
+
+local function PlaceGlow()
+	local x, y, size = GlowSettings()
+	glow:ClearAllPoints()
+	glow:SetSize(size, size)
+	glow:SetPoint("CENTER", button, "CENTER", x, y)
+end
 
 local function Place()
 	local angle = math.rad(db.minimap.angle or 200)
@@ -547,13 +571,15 @@ function Refresh()
 	if not db then
 		return
 	end
-	local flash = ReadyUnseen()
+	local flash = ReadyUnseen() or GetTime() < previewUntil
 	if flash and not pulse:IsPlaying() then
 		glow:Show()
 		pulse:Play()
+		button:LockHighlight()
 	elseif not flash and pulse:IsPlaying() then
 		pulse:Stop()
 		glow:Hide()
+		button:UnlockHighlight()
 	end
 	if list:IsShown() then
 		FillList()
@@ -671,8 +697,27 @@ SlashCmdList.CRAFTTIMERS = function(message)
 		Print("this character's cooldowns cleared; they come back as you open its professions")
 	elseif command == "debug" then
 		Debug()
+	elseif command == "glow" then
+		local args = (message:match("^%s*%S+%s*(.-)%s*$") or ""):lower()
+		if args == "reset" then
+			db.glow = nil
+		elseif args ~= "" then
+			local x, y, size = args:match("^(%-?[%d%.]+)%s+(%-?[%d%.]+)%s*([%d%.]*)$")
+			if not x then
+				Print("usage: /ct glow <x> <y> [size] (pixels; up and right are positive), /ct glow reset")
+				return
+			end
+			local _, _, oldSize = GlowSettings()
+			db.glow = { x = tonumber(x), y = tonumber(y), size = tonumber(size) or oldSize }
+		end
+		PlaceGlow()
+		local gx, gy, gsize = GlowSettings()
+		previewUntil = GetTime() + 10
+		Refresh()
+		Print(("glow offset %s, %s, size %s; showing it for 10 seconds"):format(gx, gy, gsize))
 	else
-		Print("/ct - the list, /ct minimap - hide or show the button, /ct reset - clear this character's cooldowns, /ct debug")
+		Print("/ct - the list, /ct minimap - hide or show the button, /ct reset - clear this character's cooldowns, "
+			.. "/ct glow <x> <y> [size] - move the flash, /ct debug")
 	end
 end
 
@@ -730,6 +775,7 @@ events:SetScript("OnEvent", function(_, event, arg)
 			})
 		end
 		Place()
+		PlaceGlow()
 		button:SetShown(not db.minimap.hide)
 		C_Timer.NewTicker(1, Refresh)
 	elseif event == "PLAYER_ENTERING_WORLD" then

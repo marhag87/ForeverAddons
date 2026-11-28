@@ -337,4 +337,18 @@ Check("unlearned recipes' line goes", Mine().r17187 == nil)
 env.SlashCmdList.CRAFTTIMERS("reset")
 Check("/ct reset clears this character", next(Mine()) == nil)
 env.SlashCmdList.CRAFTTIMERS("debug")
+
+-- 10. /ct glow: move the flash and preview it for 10 seconds.
+Advance(2)
+Check("nothing unseen: not flashing", not IsFlashing())
+env.SlashCmdList.CRAFTTIMERS("glow 2 -1.5 40")
+local g = env.CraftTimersDB.glow
+Check("/ct glow saves the offset and size", g and g.x == 2 and g.y == -1.5 and g.size == 40)
+Check("and previews the flash", IsFlashing())
+Advance(11)
+Check("the preview ends", not IsFlashing())
+env.SlashCmdList.CRAFTTIMERS("glow 1 1")
+Check("a new offset keeps the size", env.CraftTimersDB.glow.size == 40 and env.CraftTimersDB.glow.x == 1)
+env.SlashCmdList.CRAFTTIMERS("glow reset")
+Check("/ct glow reset goes back to the default", env.CraftTimersDB.glow == nil)
 print(failed and "FAILED" or "ok")
