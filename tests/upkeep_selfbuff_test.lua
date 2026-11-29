@@ -2,8 +2,10 @@ clock = 0
 -- Upkeep mock: class self buffs read from auras. Mode "mage": Arcane Intellect and the
 -- armors. Mode "paladin": an aura, which never runs out and counts only when it is yours, and
 -- Righteous Fury, only while Upkeep.KeepBuff asks for it, with a 5 minute early warning.
--- Asserts (PASS/FAIL).
+-- Mode "target": a paladin's target row offers blessings to players, not to friendly NPCs or
+-- pets. Asserts (PASS/FAIL).
 local path, mode = ...
+local target -- { player = true for a player, pet = true for a pet }, nil for no target
 
 local M -- a value that can be called or indexed without end
 M = setmetatable({}, { __index = function() return M end, __call = function() return nil end })
@@ -53,19 +55,20 @@ local function NewFrame(kind, name, parent, template)
   return f
 end
 
-local KNOWN = mode == "paladin"
+local KNOWN = ({
   -- Devotion Aura rank 2, Retribution Aura rank 1, Righteous Fury, a spell Upkeep doesn't list
-  and { [10290] = true, [7294] = true, [25780] = true, [31337] = true }
-  or { [1459] = true, [1460] = true, [1461] = true, [168] = true, [7300] = true, [7301] = true, [7302] = true }
+  paladin = { [10290] = true, [7294] = true, [25780] = true, [31337] = true },
+  target = { [19740] = true }, -- Blessing of Might rank 1
+})[mode] or { [1459] = true, [1460] = true, [1461] = true, [168] = true, [7300] = true, [7301] = true, [7302] = true }
 local NAMES = {
   [10290] = "Devotion Aura", [7294] = "Retribution Aura", [25780] = "Righteous Fury", [31337] = "Some Buff",
-  [1461] = "Arcane Intellect", [7301] = "Frost Armor", [7302] = "Ice Armor",
+  [1461] = "Arcane Intellect", [7301] = "Frost Armor", [7302] = "Ice Armor", [19740] = "Blessing of Might",
 }
 
 local env = setmetatable({
   CreateFrame = NewFrame,
   UnitClass = function()
-    if mode == "paladin" then return "Paladin", "PALADIN" end
+    if mode == "paladin" or mode == "target" then return "Paladin", "PALADIN" end
     return "Mage", "MAGE"
   end,
   InCombatLockdown = function() return lockdown end,
@@ -90,7 +93,13 @@ local env = setmetatable({
       return list[i]
     end },
   UnitIsUnit = function(a, b) return a == b end,
-  UnitExists = function() return false end,
+  UnitExists = function(unit) return unit == "target" and target ~= nil end,
+  UnitIsDead = function() return false end,
+  UnitCanAssist = function(_, unit) return unit == "target" and target ~= nil end,
+  UnitIsPlayer = function(unit) return unit == "target" and target ~= nil and target.player == true end,
+  UnitPlayerControlled = function(unit)
+    return unit == "target" and target ~= nil and (target.player == true or target.pet == true)
+  end,
   issecretvalue = function() return false end,
   wipe = function(t) for k in pairs(t) do t[k] = nil end return t end,
   SlashCmdList = {},
@@ -198,6 +207,35 @@ if mode == "paladin" then
   env.Upkeep.KeepBuff(31337, false)
   Tick()
   Check("and off again", Shown(), "")
+elseif mode == "target" then
+  local function TargetShown()
+    local out = {}
+    for _, b in ipairs(buttons) do
+      if b.shown and b.attrs.spell and b.attrs.unit == "target" then out[#out + 1] = b.attrs.spell .. "@target" end
+    end
+    table.sort(out)
+    return table.concat(out, " ")
+  end
+  target = { player = true }
+  Fire("PLAYER_TARGET_CHANGED")
+  Tick()
+  Check("a player without your blessing: Blessing of Might", TargetShown(), "19740@target")
+  target = { player = false }
+  Fire("PLAYER_TARGET_CHANGED")
+  Tick()
+  Check("a friendly NPC: no blessing offered", TargetShown(), "")
+  target = { pet = true }
+  Fire("PLAYER_TARGET_CHANGED")
+  Tick()
+  Check("a pet: no blessing offered (pets can't take one)", TargetShown(), "")
+  target = { player = true }
+  Fire("PLAYER_TARGET_CHANGED")
+  Tick()
+  Check("a player again: offered again", TargetShown(), "19740@target")
+  target = nil
+  Fire("PLAYER_TARGET_CHANGED")
+  Tick()
+  Check("no target: none", TargetShown(), "")
 else
   Check("nothing up: Arcane Intellect and Ice Armor", Shown(), "1461@player 7302@player")
   auras = { Aura(1461, "party1"), Aura(7301) }  -- another mage's Intellect, your Frost Armor

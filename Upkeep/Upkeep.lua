@@ -1660,13 +1660,15 @@ local targetAuras, targetList = {}, {}
 
 -- One reminder per blessing you could still usefully cast on your target, in full colour;
 -- a click casts it on them. Duration is ignored; the question is only whether a cast of
--- yours would add anything.
+-- yours would add anything. Only players: a friendly NPC (a quest giver, a guard) can be
+-- assisted too but isn't worth a blessing, and pets can't take one.
 local function UpdateTarget()
   wipe(targetWanted)
   if isPaladin and #known > 0 and UnitExists("target")
     and not UnitIsDead("target") and not UnitIsUnit("target", "player") then
     local okA, assist = pcall(UnitCanAssist, "player", "target")
-    if okA and assist then
+    local okP, isPlayer = pcall(UnitIsPlayer, "target")
+    if okA and assist and okP and not isSecret(isPlayer) and isPlayer then
       local ok, auras, readable = pcall(ReadBlessings, "target", targetAuras)
       if ok and AurasTrusted(readable, "target") then
         for _, key in ipairs(Castable(auras, targetList)) do
