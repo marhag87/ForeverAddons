@@ -1,5 +1,6 @@
 -- Upkeep: a duration bar for your Paladin seal, a reminder when none of your own
--- blessings is on you, and the blessings you could still cast on your target. The same
+-- blessings is on you, and the blessings, or other classes' buffs (TARGET_BUFFS), you could
+-- still cast on your target. The same
 -- reminder covers weapon enchants (Shaman imbues, Rogue poisons) and buffs a class keeps
 -- on itself, listed per class in WEAPON_ENCHANTS and SELF_BUFFS below, and buffs any
 -- class keeps up, such as a gatherer's Find Minerals or Find Herbs, and below the level cap
@@ -86,6 +87,27 @@ local SELF_BUFFS = {
       { 6673, 5242, 6192, 11549, 11550, 11551, 25289 },  -- Battle Shout
       duration = 120,
     },
+  },
+}
+
+-- Buffs to offer on a friendly player you target, per class, beside the target frame as the
+-- Paladin blessings are. Same shape as SELF_BUFFS: any spell of a set on the target
+-- satisfies it (the group version counts), and a click casts the first spell of the set you
+-- know, at your best rank, so the single-target one when you have it. A lower rank of it on
+-- the target than you know counts as missing. Classes with no long buff for others (Shaman,
+-- Warrior, Rogue, Hunter, Warlock) have none.
+local TARGET_BUFFS = {
+  MAGE = {
+    { { 1459, 1460, 1461, 10156, 10157 }, { 23028 } },  -- Arcane Intellect, Arcane Brilliance
+  },
+  PRIEST = {
+    { { 1243, 1244, 1245, 2791, 10937, 10938 }, { 21562, 21564 } },  -- Power Word: Fortitude, Prayer of
+    { { 14752, 14818, 14819, 27841 }, { 27681 } },                    -- Divine Spirit, Prayer of
+    { { 976, 10957, 10958 }, { 27683 } },                             -- Shadow Protection, Prayer of
+  },
+  DRUID = {
+    { { 1126, 5232, 6756, 5234, 8907, 9884, 9885 }, { 21849, 21850 } },  -- Mark of the Wild, Gift of the Wild
+    { { 467, 782, 1075, 8914, 9756, 9910 } },                            -- Thorns
   },
 }
 
@@ -1658,25 +1680,108 @@ targetRow.place = PlaceTargetRow
 local targetOwned, targetWanted, targetPending = {}, {}, {}
 local targetAuras, targetList = {}, {}
 
--- One reminder per blessing you could still usefully cast on your target, in full colour;
--- a click casts it on them. Duration is ignored; the question is only whether a cast of
--- yours would add anything. Only players: a friendly NPC (a quest giver, a guard) can be
--- assisted too but isn't worth a blessing, and pets can't take one.
+-- Your class's TARGET_BUFFS, as entries shaped like selfBuffs' (spells, known, icons, names).
+local targetBuffs = {}
+local TARGET_BUFF_OF = {}  -- spell id -> { entry, spell, rank }
+for _, spells in ipairs(TARGET_BUFFS[class] or {}) do
+  local e = { spells = spells, known = {}, icons = {}, names = {} }
+  targetBuffs[#targetBuffs + 1] = e
+  for sp, ranks in ipairs(spells) do
+    for rank, id in ipairs(ranks) do TARGET_BUFF_OF[id] = { entry = e, spell = sp, rank = rank } end
+  end
+end
+
+local function SeedTargetBuffs()
+  if not IsSpellKnown then return end
+  for _, e in ipairs(targetBuffs) do SeedSelfBuff(e) end
+end
+
+-- What of each entry is on the target: by spell id, or by name when the id is hidden. A
+-- group version or a higher rank wins over what was seen before.
+local targetBuffScratch = {}
+local function ReadTargetBuffs()
+  wipe(targetBuffScratch)
+  local readable = 0
+  for i = 1, 40 do
+    local name, _, _, _, _, spellId = ReadAura("target", i, "HELPFUL")
+    if name then
+      readable = readable + 1
+      local e, sp, rank
+      local b = spellId and TARGET_BUFF_OF[spellId]
+      if b then
+        e, sp, rank = b.entry, b.spell, b.rank
+      else
+        for _, te in ipairs(targetBuffs) do
+          for s in ipairs(te.spells) do
+            if te.names[s] == name then e, sp = te, s end
+          end
+        end
+      end
+      if e then
+        local cur = targetBuffScratch[e]
+        if not cur or (cur.spell == 1 and sp ~= 1) or (sp == cur.spell and (rank or 0) > (cur.rank or 0)) then
+          targetBuffScratch[e] = { spell = sp, rank = rank }
+        end
+      end
+    end
+  end
+  return readable
+end
+
+-- Adds a reminder for every class buff of yours the target lacks, or has at a lower rank of
+-- the same spell than you know. A click casts it on them.
+local function TargetBuffReminders(out)
+  if #targetBuffs == 0 then return end
+  local readable = ReadTargetBuffs()
+  if not AurasTrusted(readable, "target") then return end
+  for i, e in ipairs(targetBuffs) do
+    if next(e.known) then
+      local st = targetBuffScratch[e]
+      local pick
+      if not st then
+        for sp = 1, #e.spells do
+          if e.known[sp] then
+            pick = sp
+            break
+          end
+        end
+      elseif st.rank and e.known[st.spell] and e.known[st.spell] > st.rank then
+        pick = st.spell
+      end
+      if pick then
+        local spell = e.spells[pick][e.known[pick]]
+        out[#out + 1] = {
+          id = "Upkeep.targetbuff" .. i, icon = e.icons[pick], spell = spell,
+          click = { type = "spell", spell = spell, unit = "target" },
+          desaturate = false, glow = false,  -- casts you could make, not a gap
+        }
+      end
+    end
+  end
+end
+
+-- One reminder per blessing (Paladin) or class buff (TARGET_BUFFS) you could still usefully
+-- cast on your target, in full colour; a click casts it on them. Duration is ignored; the
+-- question is only whether a cast of yours would add anything. Only players: a friendly NPC
+-- (a quest giver, a guard) can be assisted too but isn't worth a buff, and pets can't take
+-- a blessing.
 local function UpdateTarget()
   wipe(targetWanted)
-  if isPaladin and #known > 0 and UnitExists("target")
-    and not UnitIsDead("target") and not UnitIsUnit("target", "player") then
+  if UnitExists("target") and not UnitIsDead("target") and not UnitIsUnit("target", "player") then
     local okA, assist = pcall(UnitCanAssist, "player", "target")
     local okP, isPlayer = pcall(UnitIsPlayer, "target")
     if okA and assist and okP and not isSecret(isPlayer) and isPlayer then
-      local ok, auras, readable = pcall(ReadBlessings, "target", targetAuras)
-      if ok and AurasTrusted(readable, "target") then
-        for _, key in ipairs(Castable(auras, targetList)) do
-          local e = BlessingEntry("Upkeep.target." .. key, key, "target")
-          e.desaturate, e.glow = false, false  -- casts you could make, not a gap
-          targetWanted[#targetWanted + 1] = e
+      if isPaladin and #known > 0 then
+        local ok, auras, readable = pcall(ReadBlessings, "target", targetAuras)
+        if ok and AurasTrusted(readable, "target") then
+          for _, key in ipairs(Castable(auras, targetList)) do
+            local e = BlessingEntry("Upkeep.target." .. key, key, "target")
+            e.desaturate, e.glow = false, false  -- casts you could make, not a gap
+            targetWanted[#targetWanted + 1] = e
+          end
         end
       end
+      TargetBuffReminders(targetWanted)
     end
   end
   Sync(targetRow, targetOwned, targetWanted)
@@ -1815,6 +1920,18 @@ local function Debug()
       tostring(st and st.rank),
       st and st.exp and (st.exp > 0 and string.format("%.0fs", st.exp - GetTime()) or "no end") or "nil"))
   end
+  if #targetBuffs > 0 and UnitExists("target") then ReadTargetBuffs() end
+  for i, e in ipairs(targetBuffs) do
+    local knownNames = {}
+    for sp in ipairs(e.spells) do
+      if e.known[sp] then knownNames[#knownNames + 1] = tostring(e.names[sp]) .. " r" .. e.known[sp] end
+    end
+    local st = UnitExists("target") and targetBuffScratch[e]
+    print(string.format("Upkeep: target buff %d known=%s  on target=%s rank=%s", i,
+      #knownNames > 0 and table.concat(knownNames, ", ") or "none",
+      not UnitExists("target") and "no target" or (st and tostring(e.names[st.spell] or ("spell " .. st.spell)) or "none"),
+      tostring(st and st.rank)))
+  end
   local foods, read = {}, {}
   for _, id in ipairs(xpFoods) do
     foods[#foods + 1] = (C_Item.GetItemNameByID(id) or id) .. (C_Item.IsUsableItem(id) and "" or " (not usable)")
@@ -1874,6 +1991,7 @@ events:SetScript("OnEvent", function(_, event, a1, a2, a3)
     SeedKnown()
     SeedWeaponEnchants()
     SeedSelfBuffs()
+    SeedTargetBuffs()
     SeedXP()
   elseif event == "PLAYER_REGEN_ENABLED" then
     for _, row in ipairs(buttonRows) do
@@ -1894,6 +2012,7 @@ events:SetScript("OnEvent", function(_, event, a1, a2, a3)
     SeedKnown()
     SeedWeaponEnchants()
     SeedSelfBuffs()
+    SeedTargetBuffs()
   elseif event == "ADDON_ACTION_FORBIDDEN" or event == "ADDON_ACTION_BLOCKED" then
     -- Name the call, so a new restriction is obvious instead of an anonymous popup.
     if a1 == ADDON then

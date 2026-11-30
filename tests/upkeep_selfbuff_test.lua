@@ -59,16 +59,28 @@ local KNOWN = ({
   -- Devotion Aura rank 2, Retribution Aura rank 1, Righteous Fury, a spell Upkeep doesn't list
   paladin = { [10290] = true, [7294] = true, [25780] = true, [31337] = true },
   target = { [19740] = true }, -- Blessing of Might rank 1
+  -- Arcane Intellect ranks 1-5
+  magetarget = { [1459] = true, [1460] = true, [1461] = true, [10156] = true, [10157] = true },
+  -- Mark of the Wild rank 7, Thorns rank 6
+  druidtarget = { [9885] = true, [9910] = true },
+  -- Fortitude rank 6, Prayer of Fortitude rank 2, Divine Spirit rank 4, Shadow Protection rank 3
+  priesttarget = { [10938] = true, [21564] = true, [27841] = true, [10958] = true },
 })[mode] or { [1459] = true, [1460] = true, [1461] = true, [168] = true, [7300] = true, [7301] = true, [7302] = true }
 local NAMES = {
   [10290] = "Devotion Aura", [7294] = "Retribution Aura", [25780] = "Righteous Fury", [31337] = "Some Buff",
   [1461] = "Arcane Intellect", [7301] = "Frost Armor", [7302] = "Ice Armor", [19740] = "Blessing of Might",
+  [10157] = "Arcane Intellect", [23028] = "Arcane Brilliance", [9885] = "Mark of the Wild", [21850] = "Gift of the Wild",
+  [9910] = "Thorns", [10938] = "Power Word: Fortitude", [21564] = "Prayer of Fortitude", [27841] = "Divine Spirit",
+  [10958] = "Shadow Protection",
 }
+local targetAuras = {} -- auras on the target, readable out of combat
 
 local env = setmetatable({
   CreateFrame = NewFrame,
   UnitClass = function()
     if mode == "paladin" or mode == "target" then return "Paladin", "PALADIN" end
+    if mode == "druidtarget" then return "Druid", "DRUID" end
+    if mode == "priesttarget" then return "Priest", "PRIEST" end
     return "Mage", "MAGE"
   end,
   InCombatLockdown = function() return lockdown end,
@@ -85,9 +97,9 @@ local env = setmetatable({
   },
   -- In combat nothing on you is readable.
   C_UnitAuras = { GetAuraDataByIndex = function(unit, i, filter)
-      if combat or unit ~= "player" then return nil end
+      if combat or (unit ~= "player" and unit ~= "target") then return nil end
       local list = {}
-      for _, a in ipairs(auras) do
+      for _, a in ipairs(unit == "target" and targetAuras or auras) do
         if filter ~= "HELPFUL|PLAYER" or a.sourceUnit == "player" then list[#list + 1] = a end
       end
       return list[i]
@@ -135,6 +147,15 @@ local function Shown()
   local out = {}
   for _, b in ipairs(buttons) do
     if b.shown and b.attrs.spell then out[#out + 1] = b.attrs.spell .. "@" .. tostring(b.attrs.unit) end
+  end
+  table.sort(out)
+  return table.concat(out, " ")
+end
+-- The spells the target row's shown buttons cast, sorted, as "spell@target".
+local function TargetShown()
+  local out = {}
+  for _, b in ipairs(buttons) do
+    if b.shown and b.attrs.spell and b.attrs.unit == "target" then out[#out + 1] = b.attrs.spell .. "@target" end
   end
   table.sort(out)
   return table.concat(out, " ")
@@ -208,14 +229,6 @@ if mode == "paladin" then
   Tick()
   Check("and off again", Shown(), "")
 elseif mode == "target" then
-  local function TargetShown()
-    local out = {}
-    for _, b in ipairs(buttons) do
-      if b.shown and b.attrs.spell and b.attrs.unit == "target" then out[#out + 1] = b.attrs.spell .. "@target" end
-    end
-    table.sort(out)
-    return table.concat(out, " ")
-  end
   target = { player = true }
   Fire("PLAYER_TARGET_CHANGED")
   Tick()
@@ -232,6 +245,37 @@ elseif mode == "target" then
   Fire("PLAYER_TARGET_CHANGED")
   Tick()
   Check("a player again: offered again", TargetShown(), "19740@target")
+  target = nil
+  Fire("PLAYER_TARGET_CHANGED")
+  Tick()
+  Check("no target: none", TargetShown(), "")
+elseif mode == "magetarget" or mode == "druidtarget" or mode == "priesttarget" then
+  -- Class buffs on a target: what's offered for these auras on a player (or an NPC).
+  local function Case(label, onTarget, want, isPlayer)
+    target = { player = isPlayer ~= false }
+    targetAuras = onTarget
+    Fire("PLAYER_TARGET_CHANGED")
+    Tick()
+    Check(label, TargetShown(), want)
+  end
+  if mode == "magetarget" then
+    Case("no Intellect: yours, at your best rank", {}, "10157@target")
+    Case("someone's Arcane Brilliance counts", { Aura(23028, "party1") }, "")
+    Case("a lower rank counts as missing", { Aura(1461, "party1") }, "10157@target")
+    Case("your rank from someone else: nothing", { Aura(10157, "party1") }, "")
+    Case("an NPC: nothing", {}, "", false)
+    combat, lockdown = true, true
+    Case("in combat, with nothing readable: nothing", {}, "")
+    combat, lockdown = false, false
+  elseif mode == "druidtarget" then
+    Case("nothing up: Mark of the Wild and Thorns", {}, "9885@target 9910@target")
+    Case("Gift of the Wild counts for the Mark", { Aura(21850, "party1") }, "9910@target")
+    Case("Thorns up: only the Mark", { Aura(9910, "party1") }, "9885@target")
+  else
+    Case("nothing up: Fortitude, Divine Spirit and Shadow Protection, single-target",
+      {}, "10938@target 10958@target 27841@target")
+    Case("Prayer of Fortitude counts for Fortitude", { Aura(21564, "party1") }, "10958@target 27841@target")
+  end
   target = nil
   Fire("PLAYER_TARGET_CHANGED")
   Tick()

@@ -21,6 +21,9 @@ run upkeep_loading_test Upkeep/Upkeep.lua nospell
 run upkeep_selfbuff_test Upkeep/Upkeep.lua mage
 run upkeep_selfbuff_test Upkeep/Upkeep.lua paladin
 run upkeep_selfbuff_test Upkeep/Upkeep.lua target
+run upkeep_selfbuff_test Upkeep/Upkeep.lua magetarget
+run upkeep_selfbuff_test Upkeep/Upkeep.lua druidtarget
+run upkeep_selfbuff_test Upkeep/Upkeep.lua priesttarget
 run tandem_buff_test Tandem/Tandem.lua
 run threatgap_fury_test ThreatGap/ThreatGap.lua
 run tq_test TrinketQueue/TrinketQueue.lua
