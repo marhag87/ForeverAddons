@@ -493,9 +493,15 @@ fade:SetToAlpha(1)
 fade:SetDuration(0.6)
 button:Hide()
 
+-- The list shows while the mouse is over the button; a click pins it until the button is
+-- clicked again or Escape closes it.
 local list = CreateFrame("GameTooltip", "CraftTimersList", UIParent, "GameTooltipTemplate")
 list:Hide()
 table.insert(UISpecialFrames, "CraftTimersList") -- Escape closes it
+local pinned = false
+list:HookScript("OnHide", function()
+	pinned = false -- however it closed
+end)
 
 local atan2 = math.atan2 or math.atan
 
@@ -586,33 +592,36 @@ function Refresh()
 	end
 end
 
-local function Toggle()
+-- Showing the list counts everything ready on it as seen, so the flashing stops.
+local function ShowList()
 	SeeAll()
-	if list:IsShown() then
-		list:Hide()
+	GameTooltip:Hide()
+	FillList()
+	Refresh()
+end
+
+-- A click (or /ct): pin the list, or close a pinned one.
+local function Toggle()
+	if pinned then
+		list:Hide() -- unpins
 	else
-		GameTooltip:Hide()
-		FillList()
+		pinned = true
+		ShowList()
 	end
 	Refresh()
 end
 
 button:SetScript("OnClick", Toggle)
-button:SetScript("OnEnter", function(self)
-	if list:IsShown() then
-		return
-	end
-	GameTooltip:SetOwner(self, "ANCHOR_LEFT")
-	GameTooltip:AddLine("CraftTimers")
-	GameTooltip:AddLine("Click: profession cooldowns", 1, 1, 1)
-	GameTooltip:AddLine("Drag: move around the minimap", 1, 1, 1)
-	GameTooltip:Show()
-end)
+button:SetScript("OnEnter", ShowList)
 button:SetScript("OnLeave", function()
-	GameTooltip:Hide()
+	if not pinned then
+		list:Hide()
+	end
 end)
 button:SetScript("OnDragStart", function(self)
-	GameTooltip:Hide()
+	if not pinned then
+		list:Hide()
+	end
 	self:SetScript("OnUpdate", function()
 		local mx, my = Minimap:GetCenter()
 		local px, py = GetCursorPosition()

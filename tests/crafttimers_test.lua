@@ -32,11 +32,23 @@ local function NewFrame(kind, name)
   local f = { kind = kind, name = name, scripts = {}, events = {}, shown = true, lines = {} }
   setmetatable(f, { __index = function(_, method)
     if method == "SetScript" then return function(self, s, fn) self.scripts[s] = fn end end
+    if method == "HookScript" then
+      return function(self, s, fn)
+        local old = self.scripts[s]
+        self.scripts[s] = function(...) if old then old(...) end fn(...) end
+      end
+    end
     if method == "RegisterEvent" or method == "RegisterUnitEvent" then
       return function(self, e) self.events[e] = true end
     end
     if method == "Show" then return function(self) self.shown = true end end
-    if method == "Hide" then return function(self) self.shown = false end end
+    if method == "Hide" then
+      return function(self)
+        local was = self.shown
+        self.shown = false
+        if was and self.scripts.OnHide then self.scripts.OnHide(self) end
+      end
+    end
     if method == "SetShown" then return function(self, v) self.shown = v and true or false end end
     if method == "IsShown" then return function(self) return self.shown end end
     if method == "GetWidth" then return function() return 140 end end
@@ -175,6 +187,8 @@ end
 local function IsFlashing() return glow.shown end
 local function ListText() return list.shown and table.concat(list.lines, "\n") or "" end
 local function Click() button.scripts.OnClick(button) end
+local function Hover() button.scripts.OnEnter(button) end
+local function Leave() button.scripts.OnLeave(button) end
 
 Fire("ADDON_LOADED", "CraftTimers")
 Fire("PLAYER_LOGIN")
@@ -351,4 +365,36 @@ env.SlashCmdList.CRAFTTIMERS("glow 1 1")
 Check("a new offset keeps the size", env.CraftTimersDB.glow.size == 40 and env.CraftTimersDB.glow.x == 1)
 env.SlashCmdList.CRAFTTIMERS("glow reset")
 Check("/ct glow reset goes back to the default", env.CraftTimersDB.glow == nil)
+
+-- 11. Hover shows the list and counts as seeing it; a click pins it until a second click or
+-- Escape.
+Advance(11)
+list:Hide() -- still pinned from part 7: Escape
+env.CraftTimersDB.characters["Ada One"].cds.r1317279.e = Now() - 5 -- a new ready cooldown
+Advance(1)
+Check("something new ready: flashing", IsFlashing())
+Hover()
+Check("hovering shows the list, with no help text", ListText():find("Transmute: Legionite | Ready", 1, true)
+  and not ListText():find("Click", 1, true) and not ListText():find("Escape", 1, true), ListText())
+Check("and stops the flashing", not IsFlashing())
+Leave()
+Check("leaving hides it", ListText() == "")
+Hover()
+Click()
+Leave()
+Check("clicked: it stays after the mouse leaves", ListText():find("Profession cooldowns", 1, true), ListText())
+Advance(2)
+Check("and keeps updating", ListText():find("Profession cooldowns", 1, true))
+list:Hide() -- Escape
+Hover()
+Leave()
+Check("after Escape it's back to showing only on hover", ListText() == "")
+Hover()
+Click()
+Click()
+Check("a second click closes a pinned list", ListText() == "")
+Hover()
+Check("the next hover shows it", ListText():find("Profession cooldowns", 1, true), ListText())
+Leave()
+Check("unpinned: leaving hides it", ListText() == "")
 print(failed and "FAILED" or "ok")
