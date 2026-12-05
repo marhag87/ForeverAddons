@@ -51,6 +51,23 @@ local function NewFrame(kind, name)
     end
     if method == "SetShown" then return function(self, v) self.shown = v and true or false end end
     if method == "IsShown" then return function(self) return self.shown end end
+    if method == "SetPoint" then
+      return function(self, point, rel, relPoint, x, y) self.point = { point, rel, relPoint, x, y } end
+    end
+    if method == "GetPoint" then
+      return function(self) if self.point then return table.unpack(self.point) end end
+    end
+    if method == "EnableMouse" then return function(self, v) self.mouse = v and true or false end end
+    -- Dragging: StartMoving starts it; StopMovingOrSizing leaves it where the "mouse" put it.
+    if method == "StartMoving" then return function(self) self.dragging = true end end
+    if method == "StopMovingOrSizing" then
+      return function(self)
+        if self.dragging then
+          self.dragging = false
+          self.point = { "TOPLEFT", "UIParent", "BOTTOMLEFT", 300, 400 }
+        end
+      end
+    end
     if method == "GetWidth" then return function() return 140 end end
     if method == "GetCenter" then return function() return 500, 500 end end
     if method == "CreateTexture" then return function() return NewFrame("Texture") end end
@@ -87,7 +104,11 @@ local profession -- { name, linked, recipes = { [id] = { name, learned, cd, char
 
 local linkCalls, linkSpec = {}, nil
 local env = setmetatable({
-  CreateFrame = function(kind, name) local f = NewFrame(kind, name); return f end,
+  CreateFrame = function(kind, name, parent, template)
+    local f = NewFrame(kind, name)
+    f.parent, f.template = parent, template
+    return f
+  end,
   Minimap = NewFrame("Frame", "Minimap"),
   UIParent = {},
   UISpecialFrames = {},
@@ -397,4 +418,38 @@ Hover()
 Check("the next hover shows it", ListText():find("Profession cooldowns", 1, true), ListText())
 Leave()
 Check("unpinned: leaving hides it", ListText() == "")
+-- 12. A pinned list can be dragged anywhere and has an X; the next pin opens where it was left.
+local close
+for _, f in ipairs(frames) do
+  if f.template == "UIPanelCloseButton" and f.parent == list then close = f end
+end
+Hover()
+Check("hovering: no X, no mouse, beside the button", not close.shown and not list.mouse and list.point[2] == button)
+local hoverLines = table.concat(list.lines, "\n")
+list.scripts.OnDragStart(list)
+list.scripts.OnDragStop(list)
+Check("an unpinned list can't be dragged", list.point[2] == button and env.CraftTimersDB.listPos == nil)
+Click()
+Check("pinned: an X and the mouse", close.shown and list.mouse)
+Check("the same lines pinned as on hover, so the box keeps its size", table.concat(list.lines, "\n") == hoverLines,
+  table.concat(list.lines, "\n"))
+list.scripts.OnDragStart(list)
+Advance(2) -- the list refreshes every second; mid-drag it must leave the list alone
+Check("mid-drag the refresh leaves it where it's being dragged", list.dragging)
+list.scripts.OnDragStop(list)
+local pos = env.CraftTimersDB.listPos
+Check("dropped: the place is kept", pos and pos[1] == "TOPLEFT" and pos[2] == "BOTTOMLEFT" and pos[3] == 300 and pos[4] == 400)
+Advance(2)
+Check("and the refresh keeps it there", list.point[1] == "TOPLEFT" and list.point[2] == env.UIParent and list.point[4] == 300)
+close.scripts.OnClick(close)
+Check("the X closes it", ListText() == "")
+Hover()
+Check("the next hover is beside the button again, unpinned", list.point[2] == button and not close.shown)
+Leave()
+Check("and goes when the mouse leaves", ListText() == "")
+Hover()
+Click()
+Check("the next pin opens where it was left", list.point[2] == env.UIParent and list.point[4] == 300)
+list:Hide() -- Escape
+Check("Escape still closes it", ListText() == "")
 print(failed and "FAILED" or "ok")

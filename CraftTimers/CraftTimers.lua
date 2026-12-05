@@ -494,14 +494,48 @@ fade:SetDuration(0.6)
 button:Hide()
 
 -- The list shows while the mouse is over the button; a click pins it until the button is
--- clicked again or Escape closes it.
+-- clicked again, its X or Escape closes it. A pinned list can be dragged anywhere, and opens
+-- there next time it's pinned (db.listPos).
 local list = CreateFrame("GameTooltip", "CraftTimersList", UIParent, "GameTooltipTemplate")
 list:Hide()
 table.insert(UISpecialFrames, "CraftTimersList") -- Escape closes it
 local pinned = false
+local moving = false
 list:HookScript("OnHide", function()
 	pinned = false -- however it closed
+	if moving then
+		moving = false
+		list:StopMovingOrSizing()
+	end
 end)
+list:SetMovable(true)
+list:SetClampedToScreen(true)
+list:RegisterForDrag("LeftButton")
+list:SetScript("OnDragStart", function(self)
+	if pinned then
+		moving = true
+		self:StartMoving()
+	end
+end)
+list:SetScript("OnDragStop", function(self)
+	if not moving then
+		return
+	end
+	moving = false
+	self:StopMovingOrSizing()
+	local point, _, relPoint, x, y = self:GetPoint(1)
+	if point then
+		db.listPos = { point, relPoint, x, y }
+	end
+	pcall(self.SetUserPlaced, self, false) -- the position is ours to keep, not the layout cache's
+end)
+local close = CreateFrame("Button", nil, list, "UIPanelCloseButton")
+close:SetSize(22, 22)
+close:SetPoint("TOPRIGHT", list, "TOPRIGHT", 0, 0)
+close:SetScript("OnClick", function()
+	list:Hide() -- unpins
+end)
+close:Hide()
 
 local atan2 = math.atan2 or math.atan
 
@@ -527,8 +561,17 @@ end
 local function FillList()
 	list:SetOwner(button, "ANCHOR_NONE")
 	list:ClearAllPoints()
-	list:SetPoint("TOPRIGHT", button, "BOTTOMLEFT", 0, 0)
-	list:AddLine("Profession cooldowns")
+	local pos = pinned and type(db.listPos) == "table" and db.listPos
+	if pos then
+		list:SetPoint(pos[1], UIParent, pos[2], pos[3], pos[4])
+	else
+		list:SetPoint("TOPRIGHT", button, "BOTTOMLEFT", 0, 0)
+	end
+	-- Pinned, it takes the mouse (to be dragged) and has an X. The room for the X is kept on
+	-- the title line either way, so pinning doesn't change the box's size.
+	list:EnableMouse(pinned)
+	close:SetShown(pinned)
+	list:AddDoubleLine("Profession cooldowns", "      ")
 	local now = Now()
 	local keys = {}
 	for key, char in pairs(db.characters) do
@@ -587,7 +630,7 @@ function Refresh()
 		glow:Hide()
 		button:UnlockHighlight()
 	end
-	if list:IsShown() then
+	if list:IsShown() and not moving then -- refilling would drop it mid-drag
 		FillList()
 	end
 end
