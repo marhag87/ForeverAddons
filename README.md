@@ -17,6 +17,7 @@ Small one-off World of Warcraft addons, mostly for WoW: Forever. Each folder is 
 | [ThreatGap](ThreatGap) | Shows threat on enemy nameplates: a coloured strip on every mob and your exact threat lead or headroom on your target, with tank and non-tank views. |
 | [TrinketQueue](TrinketQueue) | Shows your two trinket slots in a small frame of their own. A click or a key binding uses a trinket, and hovering a slot shows an arrow that lists the trinkets in your bags in a column going up: the one you pick goes on as soon as you're out of combat. Shift-drag to move. |
 | [Upkeep](Upkeep) | Shows a duration bar for a Paladin's seal and reminds you of missing blessings, weapon enchants, class self-buffs, class buffs your friendly player target lacks (blessings, Arcane Intellect, Fortitude, Mark of the Wild), Find Minerals or Find Herbs, and below the level cap of food that adds experience and a Cozy Sleeping Bag. A click on a reminder casts what's missing, and each shows its tooltip; in inns and cities, and while mounted, they stay hidden. Other addons can add reminders to its row. |
+| [ZeppelinSigns](ZeppelinSigns) | Shows where each zeppelin goes over the zeppelin master at its landing. Friendly NPC nameplates, which it needs, are switched on only while you're within 30 yards of a zeppelin master. |
 
 ## Installing
 

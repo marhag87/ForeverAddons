@@ -33,4 +33,5 @@ run link_test TalentPath/Link.lua
 run link_sync_test SyndicatorSync
 run bobber_test Bobber/Bobber.lua
 run crafttimers_test CraftTimers/CraftTimers.lua
+run zeppelinsigns_test ZeppelinSigns/ZeppelinSigns.lua
 exit $fail
