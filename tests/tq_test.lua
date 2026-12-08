@@ -62,6 +62,8 @@ function Frame:SetEnabled(v) self.enabled = v end
 function Frame:GetLeft() return 300 end
 function Frame:GetBottom() return 200 end
 function Frame:GetRight() return 400 end
+function Frame:SetPoint(point, rel, relPoint, x, y) self.point = { point, rel, relPoint, x, y } end
+function Frame:ClearAllPoints() self.point = nil end
 function Frame:StartMoving() self.isMoving = true end
 function Frame:StopMovingOrSizing() self.isMoving = false end
 function Frame:Clear() self.cd = nil end
@@ -143,6 +145,8 @@ env.UIParent = NewFrame("Frame", "UIParent")
 
 local chunk = assert(loadfile(path, "t", env))
 chunk("TrinketQueue")
+-- Saved before 1.2: one position for the whole account. This character has none of its own.
+env.TrinketQueueDB = { x = 111, y = 222 }
 Fire("ADDON_LOADED", "TrinketQueue")
 Fire("PLAYER_LOGIN")
 
@@ -286,13 +290,23 @@ s14.mouseOver = false
 s14.scripts.OnLeave(s14)
 Expect("then leaving hides it", not s14.arrow.shown)
 
+-- Position: per character, starting from the old account-wide one.
+local holder = s13:GetParent()
+Expect("a character without its own position starts at the old account-wide one",
+  holder.point and holder.point[4] == 111 and holder.point[5] == 222)
+
 -- Moving: only with Shift.
 s13.scripts.OnDragStart(s13)
 print("drag without shift moves:", tostring(s13:GetParent().isMoving))
 shift = true
 s13.scripts.OnDragStart(s13)
 s13.scripts.OnDragStop(s13)
-print("shift-drag saved:", env.TrinketQueueDB.x, env.TrinketQueueDB.y)
+Expect("shift-drag saves this character's position", env.TrinketQueueCharDB.x == 300 and env.TrinketQueueCharDB.y == 200)
+Expect("and leaves the account-wide one alone", env.TrinketQueueDB.x == 111 and env.TrinketQueueDB.y == 222)
+holder:ClearAllPoints()
+Fire("ADDON_LOADED", "TrinketQueue") -- this character's next login
+Expect("next login: its own position", holder.point and holder.point[4] == 300 and holder.point[5] == 200)
+shift = false
 
 -- No trinkets at all: hidden.
 equipped[13], equipped[14], bags = nil, nil, { [0] = {} }

@@ -16,11 +16,12 @@ Your two trinket slots in a frame of their own. A click or a key binding uses a 
 - Out of combat the frame hides when you have no trinkets at all.
 
 ## Interface
-- Saved variable `TrinketQueueDB`: `x`, `y` (the holder's BOTTOMLEFT on UIParent).
+- Saved variables: `TrinketQueueCharDB` (per character, since 1.2): `x`, `y` (the holder's BOTTOMLEFT on UIParent), written by `SavePosition`. `TrinketQueueDB` (account-wide): the same, from before 1.2; only read, as the starting position (`fallback`) for a character that hasn't moved the frame yet.
 - Key bindings show in the Key Bindings menu under TrinketQueue as "Use left trinket" and "Use right trinket" (`BINDING_NAME_*` set in the Lua). The key text sits top right on the slot, styled like an action button's.
 - No slash command and no chat output (user's choice).
 
 ## Decisions (keep)
+- Each character keeps its own position (asked for by the user, 2026-12-08); the old account-wide one stays as the start for characters without one, so nothing jumped when 1.2 came in.
 - Shift-drag moves the frame; a plain drag does nothing. Shift-clicks on the slots and arrows are ignored (the `shift-type1` NOOP attribute), so a move never fires a trinket.
 - A right-click on a slot cancels its queued swap (`*type2` NOOP plus PostClick).
 - The waiting icon in a slot's top-left corner shows only while the swap waits on combat, not during an out-of-combat swap (`Swapping`), which made it flicker.

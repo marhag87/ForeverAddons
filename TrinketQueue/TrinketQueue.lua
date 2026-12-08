@@ -28,7 +28,8 @@ local NOOP = ATTRIBUTE_NOOP or ""
 _G["BINDING_NAME_CLICK TrinketQueueSlot13:Keybind"] = "Use left trinket"
 _G["BINDING_NAME_CLICK TrinketQueueSlot14:Keybind"] = "Use right trinket"
 
-local db
+local db        -- TrinketQueueCharDB: this character's { x, y }
+local fallback  -- TrinketQueueDB: the account-wide position before 1.2, for characters without their own
 local queue = {}  -- slot -> { id, bag, slot, tries, at }: the trinket waiting to go on
 
 --------------------------------------------------------------------------------
@@ -190,10 +191,13 @@ local function SavePosition()
   holder:SetPoint("BOTTOMLEFT", UIParent, "BOTTOMLEFT", db.x, db.y)
 end
 
+-- Each character keeps its own position. One that hasn't moved the frame yet starts where it
+-- was before positions were per character.
 local function ApplyPosition()
-  if not (db and db.x and db.y) then return end
+  local pos = (db and db.x and db.y and db) or (fallback and fallback.x and fallback.y and fallback)
+  if not pos then return end
   holder:ClearAllPoints()
-  holder:SetPoint("BOTTOMLEFT", UIParent, "BOTTOMLEFT", db.x, db.y)
+  holder:SetPoint("BOTTOMLEFT", UIParent, "BOTTOMLEFT", pos.x, pos.y)
 end
 
 -- Moving: with Shift held, out of combat (the frame holds secure buttons, frozen in combat).
@@ -603,8 +607,9 @@ events:SetScript("OnEvent", function(_, event, arg1)
   end
   if event == "ADDON_LOADED" then
     if arg1 == "TrinketQueue" then
-      TrinketQueueDB = TrinketQueueDB or {}
-      db = TrinketQueueDB
+      TrinketQueueCharDB = TrinketQueueCharDB or {}
+      db = TrinketQueueCharDB
+      fallback = TrinketQueueDB  -- only read
       ApplyPosition()
     end
     return
