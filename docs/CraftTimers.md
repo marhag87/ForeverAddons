@@ -39,5 +39,5 @@ Profession cooldowns for every character on both accounts, behind a minimap butt
 - Cooldowns: Transmute: Arcanite 47 h (17187), essence transmutes 23 h (17559–17566), Iron to Gold and Mithril to Truesilver 1 h (11479, 11480), Transmute: Legionite 47 h (1317279, Forever-only), Mooncloth 95 h (18560), Salt Shaker about 71 h (item 15846; may sit on the character), Dedicated Study 23 h (1225469). Whether Arcanite and the essence transmutes share one cooldown is unconfirmed; the grouping handles either.
 
 ## Open
-- Confirmed in game 2026-11-28: the Salt Shaker and Dedicated Study lines, the minimap button and the list. Not yet checked: recipe cooldowns (the user has no cooldown recipes yet); when one comes, check `/ct debug` with the profession open (`GetRecipeCooldown`, `GetAllRecipeIDs`, the shared-transmute grouping).
+- Confirmed in game 2026-11-28: the Salt Shaker and Dedicated Study lines, the minimap button and the list. Recipe cooldowns confirmed in game 2026-12-08: Mooncloth (3d 23h) and Transmute: Arcanite (1d 23h) on two more characters, listed with the others. Not yet checked: whether the essence transmutes share Arcanite's cooldown (`/ct debug` with Alchemy open shows the grouping).
 - No way to remove a single line besides `/ct reset`.
