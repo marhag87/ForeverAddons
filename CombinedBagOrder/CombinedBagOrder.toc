@@ -1,7 +1,7 @@
 ## Interface: 120105, 16001
 ## Title: Combined Bag Order
-## Notes: Combined bag: the last sort sits at the bottom, new loot fills from the top. On Forever with Syndicator, a bank button on the bag shows any character's saved bank anywhere.
-## Version: 1.1.1
+## Notes: Combined bag: the last sort sits at the bottom, new loot fills from the top. With Syndicator, the gold of your characters on this realm and faction shows on the bag (hover for all your gold), and on Forever a bank button shows any character's saved bank anywhere.
+## Version: 1.2.0
 ## Category: Inventory
 ## IconTexture: Interface\Icons\INV_Misc_Bag_08
 ## SavedVariablesPerCharacter: CombinedBagOrderDB
@@ -9,3 +9,4 @@
 
 CombinedBagOrder.lua
 BankView.lua
+MoneyTotal.lua
