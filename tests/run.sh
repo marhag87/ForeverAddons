@@ -33,6 +33,7 @@ run link_test TalentPath/Link.lua
 run link_sync_test SyndicatorSync
 run bobber_test Bobber/Bobber.lua
 run crafttimers_test CraftTimers/CraftTimers.lua
+run glimmer_test Glimmer/Glimmer.lua
 run zeppelinsigns_test ZeppelinSigns/ZeppelinSigns.lua
 run moneytotal_test CombinedBagOrder/MoneyTotal.lua
 exit $fail

@@ -33,6 +33,7 @@ Fish with the jump key. With a fishing pole in the main hand and standing still,
 - The lure reminder has `resting = true` (fishing in town wants it too) and stays unlit. It offers only the best lure in your bags, in `LURES` order, and is added again when that changes (`lureShown`).
 
 ## Gotchas
+- Glimmer keeps four of the same settings on permanently (`softTargetInteract`, `SoftTargetInteractArc`, `SoftTargetInteractRange`, `SoftTargetIconGameObject`), with the same thresholds, so with Glimmer's nodes part on Bobber changes and restores only `autoLootDefault`. Keep the thresholds in step if either changes (`docs/Glimmer.md`).
 - Override bindings can't change in combat; only the secure state driver clears them then. A new binding change has to respect that.
 - Never rebind a key while it's down to something that acts: it can fire on the same press. Bind "wait" until `KeyHeld` is false.
 - Confirmed in game with a trace build (2026-11-27; the trace was removed after): the extra cast comes from the key's release. Space held 3.5 s after a reel with the key rebound to Fishing cast nothing while held, then cast 135 ms after the release. Press-and-hold casting (ActionButtonUseKeyHeldSpell) was 0, ActionButtonUseKeyDown 1. Once a near miss: the release and the rebind fell in the same frame, with the release first.
