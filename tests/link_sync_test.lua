@@ -545,5 +545,99 @@ Advance(30)
 Check("D holds C's character after pairing", Equal(D:Data()[C.key], C:Own()))
 Check("C holds D's character after pairing", Equal(C:Data()[D.key], D:Own()))
 
+-- 9. AccountLink only: five accounts in one party pair with /alink pair (no name). The first
+-- asks everyone; then the other four all ask at once, so requests cross and popups queue.
+if HAS_LINK then
+  local names = { "Echo Five", "Foxtrot Six", "Golf Seven", "Hotel Eight", "India Nine" }
+  local five = {}
+  for i, name in ipairs(names) do five[i] = NewClient(name, 4 + i, nil) end
+  group = { table.unpack(names) }
+  for _, c in ipairs(five) do c:Load() end
+  Advance(5)
+  local function Popup(c) return c.env.AccountLinkPairConfirm end
+  local function Shown()
+    local n = 0
+    for _, c in ipairs(five) do if Popup(c) and Popup(c).shown then n = n + 1 end end
+    return n
+  end
+  -- Clicks Pair on every open popup, a few seconds apart, until none come up; returns the clicks.
+  local perClient = {}
+  local function AcceptAll()
+    local clicks = 0
+    for _ = 1, 20 do
+      local any = false
+      for i, c in ipairs(five) do
+        local p = Popup(c)
+        if p and p.shown then
+          any = true
+          clicks = clicks + 1
+          perClient[i] = (perClient[i] or 0) + 1
+          p.Accept.scripts.OnClick()
+        end
+      end
+      Advance(3)
+      if not any then break end
+    end
+    return clicks
+  end
+  local function Partners(c) return c.env.AccountLinkDB.partners end
+  local function Id(c) return c.env.AccountLinkDB.accountId end
+
+  five[1]:Slash("ACCOUNTLINK", "pair")
+  Advance(2)
+  Check("/alink pair asks the four others in the party", Shown() == 4, Shown())
+  local clicks = AcceptAll()
+  Check("one popup each", clicks == 4, clicks)
+  local count = 0
+  for _ in pairs(Partners(five[1])) do count = count + 1 end
+  Check("the first account is paired with all four", count == 4, count)
+
+  for i = 2, 5 do five[i].log = {} end
+  for i = 2, 5 do five[i]:Slash("ACCOUNTLINK", "pair") end
+  Advance(2)
+  local asked2 = table.concat(five[2].log, "\n")
+  Check("an account already paired isn't asked again", not asked2:find(names[1], 1, true)
+    and asked2:find(names[3], 1, true), asked2)
+  perClient = {}
+  clicks = AcceptAll()
+  local most = 0
+  for _, n in pairs(perClient) do most = math.max(most, n) end
+  Check("a client asked by several accounts shows their popups one after another", most >= 2, most)
+  Check("the six remaining pairs take one popup each, even with crossed requests", clicks == 6, clicks)
+
+  local mismatched = {}
+  for i = 1, 5 do
+    for j = 1, 5 do
+      if i ~= j then
+        local mine = Partners(five[i])[Id(five[j])]
+        local theirs = Partners(five[j])[Id(five[i])]
+        if not (mine and theirs and mine.secret == theirs.secret) then
+          mismatched[#mismatched + 1] = names[i] .. "/" .. names[j]
+        end
+      end
+    end
+  end
+  Check("every two accounts share one secret", #mismatched == 0, table.concat(mismatched, ", "))
+  Advance(150)
+  local missing = {}
+  for i = 1, 5 do
+    for j = 1, 5 do
+      if i ~= j and not Equal(five[i]:Data()[five[j].key], five[j]:Own()) then
+        missing[#missing + 1] = names[i] .. " lacks " .. names[j]
+      end
+    end
+  end
+  Check("each account holds the other four's characters", #missing == 0, table.concat(missing, ", "))
+  five[3].log = {}
+  five[3]:Slash("ACCOUNTLINK", "")
+  local status = table.concat(five[3].log, "\n")
+  local linked = select(2, status:gsub("linked with", ""))
+  Check("/alink lists four linked accounts", linked == 4, status)
+  five[1].log = {}
+  five[1]:Slash("ACCOUNTLINK", "pair")
+  Check("pairing again finds nobody new", table.concat(five[1].log, "\n"):find("already paired with everyone", 1, true),
+    table.concat(five[1].log, "\n"))
+end
+
 print(("network: %d messages, %d dropped"):format(net.sent, net.dropped))
 print(failed and "FAILED" or "ok")

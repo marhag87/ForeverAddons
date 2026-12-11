@@ -1,8 +1,8 @@
 ## Interface: 16001
 ## Title: Account Link
-## Notes: Pairs your two accounts for dual-boxing and keeps other addons' data about your characters in step between them while you're grouped. Used by Syndicator Sync. /alink shows the pairing.
+## Notes: Pairs your accounts for multiboxing (two or more) and keeps other addons' data about your characters in step between them while you're grouped. Used by Syndicator Sync and Craft Timers. /alink pair pairs with your party; /alink shows the pairing.
 ## Author: Martin
-## Version: 1.0.0
+## Version: 1.1.0
 ## IconTexture: Interface\Icons\INV_Misc_Key_03
 ## SavedVariables: AccountLinkDB
 

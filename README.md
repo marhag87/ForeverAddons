@@ -4,7 +4,7 @@ Small one-off World of Warcraft addons, mostly for WoW: Forever. Each folder is 
 
 | Addon | What it does |
 | --- | --- |
-| [AccountLink](AccountLink) | Pairs your two accounts for dual-boxing and keeps other addons' data about your characters in step between them while you're grouped. SyndicatorSync uses it. |
+| [AccountLink](AccountLink) | Pairs your accounts for multiboxing (two or more; `/alink pair` pairs with everyone in your party) and keeps other addons' data about your characters in step between them while you're grouped. SyndicatorSync and CraftTimers use it. |
 | [AvailableQuestsMap](AvailableQuestsMap) | Puts a "!" on the world map wherever a quest giver has a quest you can pick up right now and lists those quests in the giver's tooltip, using QuestieDB's data. |
 | [Bobber](Bobber) | Lets you fish with the jump key: with a fishing pole in hand and standing still, it casts Fishing and then reels in the catch. Moving, swimming or in combat it jumps as usual. With Upkeep, a clickable reminder to put a lure on the pole. |
 | [CombinedBagOrder](CombinedBagOrder) | Keeps your last bag sort at the bottom of Blizzard's combined bag so new loot fills in from the top. With Syndicator it shows the gold of your characters on this realm and faction on the bag, with all your gold by realm and faction when you hover it (long lists cut short; click for all), and adds a bank button that shows any character's saved bank in a copy of the bank window. |

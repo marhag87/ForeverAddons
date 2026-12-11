@@ -1,10 +1,11 @@
 -- Link.lua
--- Pairing, sessions, and keeping other addons' data about your characters in step between two
+-- Pairing, sessions, and keeping other addons' data about your characters in step between your
 -- accounts.
 --
 -- Two accounts pair once: a popup on the other client confirms, and both keep a shared secret.
 -- While a character from each is in the same group, they prove the secret to each other and hold
--- a session.
+-- a session. Every two accounts that share data pair with each other (five accounts: ten pairs);
+-- /alink pair with no name asks everyone in the party not paired yet.
 --
 -- Addons register datasets: tables keyed by character. This account's characters are its own;
 -- the partner's arrive as copies ("mirrors"). Each account sends only its own characters. At the
@@ -26,7 +27,8 @@
 --     title       optional: what the data is, for the pairing popup and /alink.
 --   AccountLink.Changed(name, key)  one of this account's characters changed.
 --   AccountLink.Resync(name)        asks the partner for fresh full copies; nil name: every dataset.
---   AccountLink.Pair(name), AccountLink.Unpair(), AccountLink.PrintStatus(), AccountLink.ToggleDebug().
+--   AccountLink.Pair(name) (nil or "": everyone in the party), AccountLink.Unpair(),
+--   AccountLink.PrintStatus(), AccountLink.ToggleDebug().
 
 local _, ns = ...
 local Util, Comms = ns.Util, ns.Comms
@@ -61,7 +63,7 @@ local peerIdByNorm = {} -- normalized name -> partner account id, for active ses
 local lastIntro = {} -- normalized name -> time we last introduced ourselves after a ping
 local deferred = {} -- partner id -> { dataset -> { key -> rev } }: full copies waiting for us to leave an instance
 local flushTimer, rosterTimer
-local pendingPair -- { norm, nonce, expires } while our pairing request waits for an answer
+local pendingPairs = {} -- normalized name -> { nonce, expires }: our pairing requests waiting for an answer
 -- Names this load of the UI in pings and introductions, so a ping that was sent before the
 -- partner heard from us can be told apart from one sent after the partner reloaded.
 local bootId = Util.RandomString(6)
@@ -337,8 +339,8 @@ end
 
 function Link.OnPeerGone(target)
 	local norm = Util.Norm(target)
-	if pendingPair and pendingPair.norm == norm then
-		pendingPair = nil
+	if pendingPairs[norm] then
+		pendingPairs[norm] = nil
 		Util.Print(target .. " isn't online, so the pairing request didn't reach them")
 	end
 	local partnerId = peerIdByNorm[norm]
@@ -501,7 +503,12 @@ local function Titles()
 	return titles
 end
 
-local function ShowPairConfirm(name, onAccept, onDecline)
+-- Pairing requests waiting for the popup, oldest first: { norm, name, expires, onAccept, onDecline }.
+-- With several accounts asking at once, their popups come one after another.
+local confirmQueue = {}
+local ShowNextConfirm
+
+local function ConfirmFrame()
 	if not confirm then
 		confirm = CreateFrame("Frame", "AccountLinkPairConfirm", UIParent)
 		confirm:SetSize(380, 150)
@@ -519,9 +526,10 @@ local function ShowPairConfirm(name, onAccept, onDecline)
 		confirm.Accept:SetPoint("BOTTOMRIGHT", confirm, "BOTTOM", -6, 18)
 		confirm.Accept:SetText("Pair")
 		confirm.Accept:SetScript("OnClick", function()
+			local request = confirm.request
 			confirm.answered = true
 			confirm:Hide()
-			confirm.onAccept()
+			request.onAccept()
 		end)
 		confirm.Decline = CreateFrame("Button", nil, confirm, "UIPanelButtonTemplate")
 		confirm.Decline:SetSize(120, 24)
@@ -530,29 +538,77 @@ local function ShowPairConfirm(name, onAccept, onDecline)
 		confirm.Decline:SetScript("OnClick", function()
 			confirm:Hide()
 		end)
-		-- Closing it any other way (Escape, the timeout) counts as declining.
+		-- Closing it any other way (Escape, the timeout) counts as declining. Then the next request.
 		confirm:SetScript("OnHide", function()
 			if confirm.timer then
 				confirm.timer:Cancel()
 				confirm.timer = nil
 			end
-			if not confirm.answered then
+			local request = confirm.request
+			confirm.request = nil
+			if request and not confirm.answered then
 				confirm.answered = true
-				confirm.onDecline()
+				request.onDecline()
 			end
+			ShowNextConfirm()
 		end)
 		table.insert(UISpecialFrames, confirm:GetName())
 	end
-	confirm:Hide() -- a new request replaces one still open
-	confirm.answered = false
-	confirm.onAccept, confirm.onDecline = onAccept, onDecline
-	local titles = Titles()
-	confirm.Text:SetText(("%s wants to pair your accounts, so both share data about your characters with each other%s.\n\nPair with that account?")
-		:format(name, #titles > 0 and (" (" .. table.concat(titles, ", ") .. ")") or ""))
-	confirm:Show()
-	confirm.timer = C_Timer.NewTimer(PAIR_TIMEOUT, function()
+	return confirm
+end
+
+function ShowNextConfirm()
+	if confirm and confirm:IsShown() then
+		return
+	end
+	while confirmQueue[1] do
+		local request = table.remove(confirmQueue, 1)
+		local left = request.expires - GetTime()
+		if left > 0 then -- else the asker gave up waiting while earlier popups were open
+			local frame = ConfirmFrame()
+			frame.request = request
+			frame.answered = false
+			local titles = Titles()
+			frame.Text:SetText(("%s wants to pair your accounts, so both share data about your characters with each other%s.\n\nPair with that account?")
+				:format(request.name, #titles > 0 and (" (" .. table.concat(titles, ", ") .. ")") or ""))
+			frame:Show()
+			frame.timer = C_Timer.NewTimer(left, function()
+				frame:Hide()
+			end)
+			return
+		end
+	end
+end
+
+-- True while a pairing request from this character waits for our answer.
+local function Asking(norm)
+	if confirm and confirm:IsShown() and confirm.request and confirm.request.norm == norm then
+		return true
+	end
+	for _, request in ipairs(confirmQueue) do
+		if request.norm == norm then
+			return true
+		end
+	end
+	return false
+end
+
+local function ShowPairConfirm(name, onAccept, onDecline)
+	local norm = Util.Norm(name)
+	-- A newer request from the same character replaces its older one, which nobody waits for now.
+	if confirm and confirm:IsShown() and confirm.request and confirm.request.norm == norm then
+		confirm.answered = true
 		confirm:Hide()
-	end)
+	end
+	for i = #confirmQueue, 1, -1 do
+		if confirmQueue[i].norm == norm then
+			table.remove(confirmQueue, i)
+		end
+	end
+	-- A little under the asker's own timeout, so a late click can't pair only this side.
+	confirmQueue[#confirmQueue + 1] = { norm = norm, name = name, expires = GetTime() + PAIR_TIMEOUT - 5,
+		onAccept = onAccept, onDecline = onDecline }
+	ShowNextConfirm()
 end
 
 local control = {}
@@ -605,6 +661,15 @@ function control.I(sender, channel, body)
 	end
 end
 
+-- Keeps a new pairing secret. The characters already known from an earlier pairing with that
+-- account stay, so /alink pair still knows them.
+local function SavePairing(partnerId, secret, name)
+	local old = db.partners[partnerId]
+	local characters = old and old.characters or {}
+	characters[Util.Norm(name)] = name
+	db.partners[partnerId] = { secret = secret, characters = characters, paired = time() }
+end
+
 -- A pairing request; only a click on the popup answers it.
 function control.PQ(sender, channel, body)
 	if channel ~= "WHISPER" then
@@ -614,9 +679,18 @@ function control.PQ(sender, channel, body)
 	if not partnerId or partnerId == db.accountId then
 		return
 	end
+	local norm = Util.Norm(sender)
+	-- Both asked each other at once (/alink pair on both): one popup is enough. Both sides keep
+	-- the request from the lower account id, so the two never end up with different secrets.
+	if pendingPairs[norm] then
+		if db.accountId < partnerId then
+			return
+		end
+		pendingPairs[norm] = nil
+	end
 	ShowPairConfirm(sender, function()
 		local secret = Util.RandomString(24)
-		db.partners[partnerId] = { secret = secret, characters = { [Util.Norm(sender)] = sender }, paired = time() }
+		SavePairing(partnerId, secret, sender)
 		Comms.SendControl("WHISPER", sender, ("PA:%s:%s:%s"):format(db.accountId, nonce, secret))
 		Util.Print("paired with " .. sender .. "'s account")
 	end, function()
@@ -626,24 +700,27 @@ end
 
 -- Our pairing request was accepted: keep the secret and introduce ourselves.
 function control.PA(sender, channel, body)
-	if channel ~= "WHISPER" or not pendingPair then
+	local norm = Util.Norm(sender)
+	local pending = pendingPairs[norm]
+	if channel ~= "WHISPER" or not pending then
 		return
 	end
 	local partnerId, nonce, secret = body:match("^(%w+):(%w+):(%w+)$")
-	if not partnerId or nonce ~= pendingPair.nonce or Util.Norm(sender) ~= pendingPair.norm
-		or GetTime() > pendingPair.expires then
+	if not partnerId or nonce ~= pending.nonce or GetTime() > pending.expires then
 		return
 	end
-	pendingPair = nil
-	db.partners[partnerId] = { secret = secret, characters = { [Util.Norm(sender)] = sender }, paired = time() }
+	pendingPairs[norm] = nil
+	SavePairing(partnerId, secret, sender)
 	Util.Print("paired with " .. sender .. "'s account")
 	SendIntro(partnerId, sender, true)
 end
 
 function control.PD(sender, _, body)
-	if pendingPair and body == pendingPair.nonce then
-		pendingPair = nil
-		Util.Print(sender .. " declined pairing")
+	for norm, pending in pairs(pendingPairs) do
+		if pending.nonce == body then
+			pendingPairs[norm] = nil
+			Util.Print(sender .. " declined pairing")
+		end
 	end
 end
 
@@ -718,18 +795,71 @@ function AccountLink.Adopt(accountId, partners)
 	return true
 end
 
+-- The paired account a character belongs to, if we've seen it on one.
+local function PartnerOf(norm)
+	if peerIdByNorm[norm] then
+		return peerIdByNorm[norm]
+	end
+	for partnerId, partner in pairs(db.partners) do
+		if partner.characters[norm] then
+			return partnerId
+		end
+	end
+end
+
+local function RequestPair(target)
+	local nonce = Util.RandomString(8)
+	pendingPairs[Util.Norm(target)] = { nonce = nonce, expires = GetTime() + PAIR_TIMEOUT }
+	Comms.SendControl("WHISPER", target, ("PQ:%s:%s"):format(db.accountId, nonce))
+end
+
+-- Asks everyone online in the party who isn't on a paired account yet. Someone who already
+-- asked us is left to their popup.
+local function PairParty()
+	local asked, waiting, paired = {}, {}, 0
+	for i = 1, GetNumSubgroupMembers() do
+		local unit = "party" .. i
+		local name = Util.FullUnitName(unit)
+		local connected = UnitIsConnected(unit)
+		if name and (Util.IsHidden(connected) or connected) then
+			local norm = Util.Norm(name)
+			if PartnerOf(norm) then
+				paired = paired + 1
+			elseif Asking(norm) then
+				waiting[#waiting + 1] = name
+			else
+				RequestPair(name)
+				asked[#asked + 1] = name
+			end
+		end
+	end
+	if #asked > 0 then
+		Util.Print(("asked %s to pair; accept the popup on each of those clients"):format(table.concat(asked, ", ")))
+	end
+	if #waiting > 0 then
+		Util.Print(("%s asked you first; answer the popup here"):format(table.concat(waiting, ", ")))
+	end
+	if #asked == 0 and #waiting == 0 then
+		Util.Print(paired > 0 and "already paired with everyone in your party"
+			or "nobody to pair with: group with your other accounts' characters first")
+	end
+end
+
 function AccountLink.Pair(name)
 	if not ready then
 		Util.Print("still loading; try again in a moment")
 		return
 	end
 	if not name or name == "" then
-		Util.Print("usage: /alink pair <name of your other account's character>")
+		PairParty()
 		return
 	end
 	local target = Util.CompleteName(name)
-	pendingPair = { norm = Util.Norm(target), nonce = Util.RandomString(8), expires = GetTime() + PAIR_TIMEOUT }
-	Comms.SendControl("WHISPER", target, ("PQ:%s:%s"):format(db.accountId, pendingPair.nonce))
+	if Asking(Util.Norm(target)) then
+		Util.Print(target .. " asked you first; answer the popup here")
+		return
+	end
+	RequestPair(target)
 	Util.Print(("asked %s to pair; accept the popup on that client"):format(target))
 end
 
@@ -761,7 +891,7 @@ AccountLink.Age = Age
 
 function AccountLink.PrintStatus()
 	if not next(db.partners) then
-		Util.Print("not paired. Group with your other account's character and type /alink pair <its name>")
+		Util.Print("not paired. Group with your other accounts' characters and type /alink pair")
 	end
 	for partnerId, partner in pairs(db.partners) do
 		local names = {}
@@ -794,9 +924,10 @@ end
 
 local function Help()
 	Util.Print("/alink - status")
-	Util.Print("/alink pair <name> - pair with your other account's character (both online, grouped)")
-	Util.Print("/alink resync - ask the other account to send fresh copies of everything")
-	Util.Print("/alink unpair - stop sharing with the other account")
+	Util.Print("/alink pair - pair with every account in your party you aren't paired with yet")
+	Util.Print("/alink pair <name> - pair with that character's account (both online, grouped)")
+	Util.Print("/alink resync - ask your other accounts to send fresh copies of everything")
+	Util.Print("/alink unpair - stop sharing with all your other accounts")
 	Util.Print("/alink debug - show or hide details of what's sent")
 end
 
