@@ -144,4 +144,32 @@ end
 total.scripts.OnEnter(total)
 Check("one group only: no separate total line", Line(#lines) ~= "nil" and not Line(#lines):find("All characters"),
   Line(#lines))
+
+-- Long lists: a realm and faction with more than 10 characters lists 8 and "...", and a click on
+-- the total lists them all until the mouse leaves.
+local added = 0
+local function Add(n)
+  for _ = 1, n do
+    added = added + 1
+    characters[("Alt %d-PvE"):format(added)] = { money = 100 + added, details = { character = ("Alt %d"):format(added),
+      className = "HUNTER", realm = "PvE", realmNormalized = "PvE", faction = "Horde" } }
+  end
+end
+Add(7) -- 10 with gold on this realm and faction
+total.scripts.OnEnter(total)
+Check("10 characters: all listed", #lines == 11 and Line(11) ~= "...", #lines)
+Add(2)
+total.scripts.OnEnter(total)
+-- By gold: Tess, Mira, you, then Alt 9 down to Alt 5.
+Check("12 characters: 8, then ...", #lines == 10 and Line(9):find("Alt 5", 1, true) and Line(10) == "...", Line(9))
+total.scripts.OnMouseUp(total, "LeftButton")
+Check("a click lists all 12", #lines == 13 and Line(13):find("Alt 1 ", 1, true), Line(13))
+total.scripts.OnMouseUp(total, "RightButton")
+Check("a right click changes nothing", #lines == 13, #lines)
+total.scripts.OnMouseUp(total, "LeftButton")
+Check("a second click cuts it short again", #lines == 10 and Line(10) == "...", #lines)
+total.scripts.OnMouseUp(total, "LeftButton")
+total.scripts.OnLeave(total)
+total.scripts.OnEnter(total)
+Check("after the mouse leaves, the next hover starts short", #lines == 10, #lines)
 print(failed and "FAILED" or "ok")

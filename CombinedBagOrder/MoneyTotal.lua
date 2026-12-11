@@ -2,7 +2,8 @@
 -- The gold of all your characters on this realm and faction, at the left end of the combined
 -- bag's money bar, drawn like your own gold at its right end. Hovering it shows all your gold on
 -- every realm and faction: this realm and faction first, character by character, then each other
--- realm and faction, then the total of everything.
+-- realm and faction, then the total of everything. A realm and faction with more than 10
+-- characters lists 8 and "..."; a click on the total lists them all while the mouse stays.
 -- Reads Syndicator, so characters synced from your other account (SyndicatorSync) count too, and
 -- characters whose gold Syndicator is set to hide don't. Only when Syndicator is enabled.
 
@@ -12,8 +13,10 @@
 -- screenshot, 2026-12-09).
 local GAP = 11
 local ALL_TEXT = "All characters"
+local LONG, SHORT = 10, 8 -- a realm and faction with more than LONG characters lists SHORT, then "..."
 
 local total -- the money frame on the bag
+local expanded = false -- every character listed: a click on the total, until the mouse leaves it
 
 local function CurrentCharacter()
 	return Syndicator.API.GetCurrentCharacter() or (UnitName("player") .. "-" .. GetNormalizedRealmName())
@@ -125,7 +128,7 @@ local function ClassColored(character)
 end
 
 -- This realm and faction as the title, with each character; the other realms and factions
--- greyed below it; then the total of everything.
+-- greyed below it; then the total of everything. A long list is cut short unless expanded.
 local function ShowTooltip(self)
 	local groups = Groups()
 	local all = 0
@@ -138,14 +141,16 @@ local function ShowTooltip(self)
 		end
 		GameTooltip:AddDoubleLine(group.label, MoneyText(group.money), NORMAL_FONT_COLOR.r, NORMAL_FONT_COLOR.g,
 			NORMAL_FONT_COLOR.b, HIGHLIGHT_FONT_COLOR.r, HIGHLIGHT_FONT_COLOR.g, HIGHLIGHT_FONT_COLOR.b)
-		for _, character in ipairs(group.characters) do
-			if mine then
-				GameTooltip:AddDoubleLine(ClassColored(character), MoneyText(character.money), 1, 1, 1, 1, 1, 1)
-			else
-				local gray = GRAY_FONT_COLOR
-				GameTooltip:AddDoubleLine(character.name, MoneyText(character.money), gray.r, gray.g, gray.b,
-					gray.r, gray.g, gray.b)
-			end
+		local color = mine and HIGHLIGHT_FONT_COLOR or GRAY_FONT_COLOR
+		local count = #group.characters
+		local shown = (count > LONG and not expanded) and SHORT or count
+		for n = 1, shown do
+			local character = group.characters[n]
+			GameTooltip:AddDoubleLine(mine and ClassColored(character) or character.name, MoneyText(character.money),
+				color.r, color.g, color.b, color.r, color.g, color.b)
+		end
+		if shown < count then
+			GameTooltip:AddLine("...", color.r, color.g, color.b)
 		end
 	end
 	if #groups > 1 then
@@ -179,7 +184,18 @@ local function CreateTotal()
 	total:SetFrameLevel(bar:GetFrameLevel() + 2) -- above the bar's border
 	total:EnableMouse(true)
 	total:SetScript("OnEnter", ShowTooltip)
-	total:SetScript("OnLeave", GameTooltip_Hide)
+	-- A click lists every character (a second click cuts it short again). Still only a tooltip:
+	-- it goes when the mouse leaves, and the next hover starts short.
+	total:SetScript("OnMouseUp", function(self, button)
+		if button == "LeftButton" then
+			expanded = not expanded
+			ShowTooltip(self)
+		end
+	end)
+	total:SetScript("OnLeave", function()
+		expanded = false
+		GameTooltip_Hide()
+	end)
 	total:HookScript("OnShow", Refresh)
 
 	local events = CreateFrame("Frame")
