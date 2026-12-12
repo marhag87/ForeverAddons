@@ -64,12 +64,15 @@ local function DecodeLoc(id)
 	return floor(id / 1000000) / 10000, floor(id % 1000000 / 100) / 10000
 end
 
+local UNKNOWN_ICON = [[Interface\Icons\INV_Misc_QuestionMark]]
+
+-- A node GatherMate2 names but has no icon for keeps its name and gets the question mark.
 local function NodeInfo(typeKey, nodeID)
 	local info = nodes[typeKey][nodeID]
 	if info then
-		return info[1], info[2]
+		return info[1], info[2] or UNKNOWN_ICON
 	end
-	return "Unknown node " .. nodeID, [[Interface\Icons\INV_Misc_QuestionMark]]
+	return "Unknown node " .. nodeID, UNKNOWN_ICON
 end
 
 --[[

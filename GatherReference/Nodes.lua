@@ -30,6 +30,8 @@ ns.nodes = {
 		[428] = { "Plaguebloom", [[Interface\AddOns\GatherReference\Artwork\Herb\plaguebloom.tga]] },
 		[429] = { "Icecap", [[Interface\AddOns\GatherReference\Artwork\Herb\icecap.tga]] },
 		[431] = { "Black Lotus", [[Interface\AddOns\GatherReference\Artwork\Herb\black_lotus.tga]] },
+		[4401] = { "Demonsage", [[Interface\AddOns\GatherReference\Artwork\Herb\heartblossom.tga]] },
+		[4402] = { "Marefoil", [[Interface\AddOns\GatherReference\Artwork\Herb\herbc.tga]] },
 	},
 	Mine = {
 		[201] = { "Copper Vein", [[Interface\AddOns\GatherReference\Artwork\Mine\copper.tga]] },
@@ -50,6 +52,9 @@ ns.nodes = {
 		[217] = { "Dark Iron Deposit", [[Interface\AddOns\GatherReference\Artwork\Mine\darkiron.tga]] },
 		[218] = { "Lesser Bloodstone Deposit", [[Interface\AddOns\GatherReference\Artwork\Mine\blood_iron.tga]] },
 		[219] = { "Incendicite Mineral Vein", [[Interface\AddOns\GatherReference\Artwork\Mine\darkiron.tga]] },
+		[225] = { "Large Obsidian Chunk", [[Interface\AddOns\GatherReference\Artwork\Mine\nethercite.tga]] },
+		[226] = { "Small Obsidian Chunk", [[Interface\AddOns\GatherReference\Artwork\Mine\nethercite.tga]] },
+		[4201] = { "Heavy Thorium Vein", [[Interface\AddOns\GatherReference\Artwork\Mine\rich_thorium.tga]] },
 	},
 	Fish = {
 	},
@@ -69,5 +74,6 @@ ns.nodes = {
 		[517] = { "Dented Footlocker", [[Interface\AddOns\GatherReference\Artwork\Treasure\footlocker.tga]] },
 		[518] = { "Mossy Footlocker", [[Interface\AddOns\GatherReference\Artwork\Treasure\footlocker.tga]] },
 		[519] = { "Scarlet Footlocker", [[Interface\AddOns\GatherReference\Artwork\Treasure\footlocker.tga]] },
+		[533] = { "Brightly Colored Egg", [[Interface\AddOns\GatherReference\Artwork\Treasure\egg.tga]] },
 	},
 }

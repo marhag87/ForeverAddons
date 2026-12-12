@@ -2,7 +2,7 @@
 ## Title: GatherReference
 ## Notes: Shows Wowhead gathering node data (herbs, ore, treasure) on the world map and minimap
 ## Author: Marrtin
-## Version: 1.0.0
+## Version: 1.0.1
 ## SavedVariables: GatherReferenceDB
 ## OptionalDeps: GatherMate2
 ## IconTexture: Interface\Icons\Trade_Herbalism

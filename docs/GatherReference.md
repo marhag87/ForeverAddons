@@ -4,7 +4,7 @@ Shows Wowhead's herb, ore and treasure node locations on the world map and minim
 ## Files
 - `GatherReference.lua`: everything at runtime. It has the `types` table (Herb, Mine, Fish, Treasure, each with its data global and ring colour), `LoadData`, `DecodeLoc`, `NodeInfo` and `ShowTooltip`. The world map part is `WorldMapDataProvider` and `GatherReferenceWorldMapPinMixin`. The minimap part is `AcquireMiniPin`, `SetMiniPinCircle`, `PlaceMiniPin`, `UpdateMiniMap` (full rescan) and `UpdateIconPositions` (move only). Then come `AddFilterMenuEntries` and startup.
 - `GatherReference.xml`: `GatherReferenceWorldMapPinTemplate`, 12x12.
-- `Nodes.lua`: generated. `ns.nodes[type][nodeID] = { name, texture }`. It holds names and icons only, no locations.
+- `Nodes.lua`: generated. `ns.nodes[type][nodeID] = { name, texture }`, texture optional. It holds names and icons only, no locations.
 - `Artwork/`: node icons and `track_circle.tga`, copied from GatherMate2. `Libs/`: LibStub, CallbackHandler, HereBeDragons-2.0, also copied from GatherMate2.
 - `tools/update_data.py`: regenerates `Nodes.lua` and copies the artwork and libs.
 
@@ -27,9 +27,8 @@ Shows Wowhead's herb, ore and treasure node locations on the world map and minim
 ## Gotchas
 - GatherMate2 must be installed and enabled even though the toc lists it only as optional. Without it GatherMate2_Data won't load, and the addon prints the load failure.
 - If GatherMate2 has already imported and cleared the globals, the addon prints a /reload hint.
-- `update_data.py` hard-codes the `_classic_beta_` install paths for `GM`, `DATA` and `OUT`, from before the repo move. Point `OUT` at this repo folder, and `GM` and `DATA` at the `_forever_` installs, before running it.
-- `update_data.py` crashes on a node with no texture: it prints "missing tex", then the next line raises on `None`. A node with no name becomes "Unknown N".
-- After the data repo adds new node IDs, rerun `update_data.py`. Otherwise those nodes show "Unknown node N" with a question-mark icon.
+- After the data repo adds new node IDs, rerun `python tools/update_data.py` (it reads GatherMate2 and GatherMate2_Data from the `_forever_` AddOns folder and writes into this repo folder). Otherwise those nodes show "Unknown node N" with a question-mark icon. It prints "missing name" or "missing tex" for any node GatherMate2 doesn't cover; a node with a name but no icon keeps its name and gets the question mark.
+- The script reads names from GatherMate2's `Constants.lua` in three forms: `["Name"] = N`, the older `[NL["Name"]] = N`, and blocks for nodes with variants (`["Name"] = {` then `id = N,` on a later line). A new form in GatherMate2 shows up as "missing name" for nodes that had names before.
 
 ## Open
 - No test file.
