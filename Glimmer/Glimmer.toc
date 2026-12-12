@@ -2,7 +2,7 @@
 ## Title: Glimmer
 ## Notes: A sparkle on the herb or vein you're near (for professions you have), and sparkles on quest objects. /glimmer
 ## Author: Martin
-## Version: 1.0.0
+## Version: 1.0.1
 ## IconTexture: Interface\Icons\INV_Misc_Flower_02
 ## SavedVariables: GlimmerDB
 

@@ -27,6 +27,7 @@ for _, name in ipairs({
 	"Wild Steelbloom", "Grave Moss", "Kingsblood", "Liferoot", "Fadeleaf", "Goldthorn", "Khadgar's Whisker",
 	"Wintersbite", "Firebloom", "Purple Lotus", "Arthas' Tears", "Sungrass", "Blindweed", "Ghost Mushroom",
 	"Gromsblood", "Golden Sansam", "Dreamfoil", "Mountain Silversage", "Plaguebloom", "Icecap", "Black Lotus",
+	"Demonsage", "Marefoil",
 }) do
 	HERBS[name] = true
 end
@@ -36,7 +37,7 @@ for _, name in ipairs({
 	"Ooze Covered Mithril Deposit", "Truesilver Deposit", "Ooze Covered Silver Vein", "Ooze Covered Gold Vein",
 	"Ooze Covered Truesilver Deposit", "Ooze Covered Rich Thorium Vein", "Ooze Covered Thorium Vein",
 	"Small Thorium Vein", "Rich Thorium Vein", "Dark Iron Deposit", "Lesser Bloodstone Deposit",
-	"Incendicite Mineral Vein",
+	"Incendicite Mineral Vein", "Large Obsidian Chunk", "Small Obsidian Chunk", "Heavy Thorium Vein",
 }) do
 	ORES[name] = true
 end

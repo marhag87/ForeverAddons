@@ -19,7 +19,7 @@ A sparkle on the herb or vein the game's soft-target interact picks (for profess
 ## Decisions (keep)
 - Asked for by the user ("I keep missing herbs and veins", quest object sparkles too). The mechanism is the one Node Sight Sparkles, Sparkles and Realmly Sparkles use (researched 2026-11, written fresh): soft-target interact picks the node, an addon draws the node sparkle on its nameplate. Only the one picked node sparkles.
 - Profession-gated (Find Herbs / Find Minerals), so a character without the profession isn't distracted.
-- Names, not object ids: GatherReference's list plus the " Vein" / " Deposit" endings, so Forever-only veins count without data. A Forever-only herb would need adding to `HERBS` (`/glimmer debug` shows the name).
+- Names, not object ids: GatherReference's list plus the " Vein" / " Deposit" endings, so Forever-only veins count without data. A Forever-only herb would need adding to `HERBS` (`/glimmer debug` shows the name). When GatherReference's `Nodes.lua` gains herb or ore names (after its `update_data.py` runs), add them here too; ore names without those endings (Obsidian Chunks) only count from `ORES`.
 - Shares four settings with Bobber, with Bobber's exact thresholds, so Bobber finds nothing to change while Glimmer's nodes part is on and has nothing to put back after fishing. Turning Glimmer's nodes off while fishing puts the originals back under Bobber (it re-applies only when its key state changes).
 
 ## Open
