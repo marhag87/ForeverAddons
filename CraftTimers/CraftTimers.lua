@@ -3,8 +3,10 @@
 -- Recipe cooldowns can only be read while one of your own professions is open, so they're
 -- read when it opens and after each craft. Every learned recipe on a cooldown of two hours or
 -- more gets a line, with the server time it ends. Recipes that end at the same moment share a
--- cooldown (transmutes, say) and become one line. A few cooldowns that aren't recipes are read
--- whenever the character has them: the Salt Shaker in your bags, and the Dedicated Study
+-- cooldown (transmutes, say) and become one line. A craft that finishes after the window was
+-- closed (closed mid-cast) is read from the spell's cooldown, or else counted from the
+-- cooldown's length, learned from an earlier craft. A few cooldowns that aren't recipes are
+-- read whenever the character has them: the Salt Shaker in your bags, and the Dedicated Study
 -- talent. A line stays after its cooldown ends and shows "Ready".
 --
 -- Records live in account-wide saved variables, so every character on the account shows. With
@@ -19,7 +21,9 @@ local MIN_COOLDOWN = 2 * 3600
 local GETTIME_WRAP = 2 ^ 32 / 1000 -- see Unwrap
 local SHARED_WINDOW = 5 -- seconds: recipes ending this close together share one cooldown
 local SAME_END = 60 -- seconds: a reading this close to the recorded end is the same cooldown
+local MAX_COOLDOWN = 30 * 86400 -- longer than any profession cooldown: a length past it is wrong
 local SCAN_DELAY = 0.5
+local CRAFT_DELAY = 1.5 -- seconds: a craft's cooldown shows a moment after the cast
 local DATASET = "crafttimers"
 local ICON = "Interface\\Icons\\INV_Misc_PocketWatch_01"
 local ITEMS = { [15846] = "Leatherworking" } -- Salt Shaker
@@ -109,6 +113,9 @@ end
 ---------------------------------------------------------------------------------------------
 -- This character's records: cds[id] = { n = name, i = icon, e = server time it's ready, p =
 -- profession, m = recipe ids (recipe lines only) }. e is 0 for a line never seen cooling down.
+-- Recipe lines also keep s = server time of the last craft, d = the cooldown's length (learned
+-- from a reading soon after a craft), and u = true while crafted with the window closed and the
+-- end isn't known (e is then the craft's time).
 
 local function Mine()
 	local char = db.characters[meKey]
@@ -153,6 +160,52 @@ local function Put(cds, id, entry)
 	end
 	cds[id] = entry
 	return true
+end
+
+-- Server time of this session's last cast of each spell, recipes among them.
+local castAt = {}
+
+local function LastCast(recipeIDs)
+	local last
+	for _, recipeID in ipairs(recipeIDs) do
+		local at = castAt[recipeID]
+		if at and (not last or at > last) then
+			last = at
+		end
+	end
+	return last
+end
+
+-- The cooldown's length, from an end read before the next craft could have started another
+-- (less than MIN_COOLDOWN after crafted): whole minutes. nil when it can't be told.
+local function Length(ends, crafted, now)
+	if not crafted or now - crafted < 0 or now - crafted >= MIN_COOLDOWN then
+		return nil
+	end
+	local length = ends - crafted
+	if length < MIN_COOLDOWN or length > MAX_COOLDOWN then
+		return nil
+	end
+	return math.floor(length / 60 + 0.5) * 60
+end
+
+-- The recipe line holding this recipe: its id and entry.
+local function LineOf(cds, recipeID)
+	for id, entry in pairs(cds) do
+		if type(entry.m) == "table" then
+			for _, other in ipairs(entry.m) do
+				if other == recipeID then
+					return id, entry
+				end
+			end
+		end
+	end
+end
+
+-- Seconds left on a spell's own cooldown: 0 when there's none, nil when it can't be read.
+local function SpellLeft(spellID)
+	local info = Try(C_Spell.GetSpellCooldown, spellID)
+	return type(info) == "table" and Remaining(info.startTime, info.duration) or nil
 end
 
 ---------------------------------------------------------------------------------------------
@@ -285,8 +338,13 @@ local function ScanRecipes()
 		end
 		id = id or ("r" .. g.ids[1])
 		local old = cds[id]
-		changed = Put(cds, id, { n = Label(g.names), i = g.icon, e = EndsIn(old, g.ends - now, now), p = profession,
-			m = g.ids }) or changed
+		local ends = EndsIn(old, g.ends - now, now)
+		local crafted = LastCast(g.ids)
+		if old and old.s and (not crafted or old.s > crafted) then
+			crafted = old.s
+		end
+		changed = Put(cds, id, { n = Label(g.names), i = g.icon, e = ends, p = profession, m = g.ids, s = crafted,
+			d = Length(ends, crafted, now) or (old and old.d) }) or changed
 	end
 	for entryId, entry in pairs(cds) do
 		if entry.p == profession and entry.m then
@@ -298,6 +356,10 @@ local function ScanRecipes()
 			if complete and not known then
 				cds[entryId] = nil -- none of its recipes is known any more
 				changed = true
+			elseif entry.u and not still then
+				entry.u = nil -- crafted with the window closed, and ready by now
+				entry.e = now
+				changed = true
 			elseif entry.e > now and not still then
 				entry.e = now -- ended early
 				changed = true
@@ -306,6 +368,51 @@ local function ScanRecipes()
 	end
 	if changed then
 		Changed()
+	end
+end
+
+-- A craft that finished with the window closed (closed mid-cast): ScanRecipes can't read it.
+-- The spell's own cooldown, if the game gives it; else the length learned from an earlier
+-- craft; else the line waits for the profession to open ("Open Alchemy").
+local function ReadCraft(recipeID, crafted)
+	if not meKey or OwnProfession() then
+		return -- open: ScanRecipes reads it
+	end
+	local cds = Mine()
+	local id, old = LineOf(cds, recipeID)
+	if not old then
+		return -- not a cooldown recipe, or one never seen with its profession open
+	end
+	local now = Now()
+	local entry = {}
+	for k, v in pairs(old) do
+		entry[k] = v
+	end
+	entry.s, entry.u = crafted, nil
+	local left = SpellLeft(recipeID)
+	if left and left > 0 then
+		entry.e = EndsIn(old, left, now)
+		entry.d = Length(entry.e, crafted, now) or old.d
+	elseif old.d then
+		entry.e = crafted + old.d
+	else
+		entry.e, entry.u = crafted, true
+	end
+	if Put(cds, id, entry) then
+		Changed()
+	end
+end
+
+local function Crafted(spellID)
+	if type(spellID) ~= "number" or IsHidden(spellID) or not meKey then
+		return
+	end
+	local crafted = Now()
+	castAt[spellID] = crafted
+	if LineOf(Mine(), spellID) then
+		C_Timer.After(CRAFT_DELAY, function()
+			ReadCraft(spellID, crafted)
+		end)
 	end
 end
 
@@ -400,7 +507,7 @@ local function ReadyUnseen()
 	for key, char in pairs(db.characters) do
 		local acks = db.acks[key]
 		for id, entry in pairs(type(char.cds) == "table" and char.cds or {}) do
-			if type(entry.e) == "number" and entry.e <= now and not (acks and acks[id] == entry.e) then
+			if type(entry.e) == "number" and entry.e <= now and not entry.u and not (acks and acks[id] == entry.e) then
 				return true
 			end
 		end
@@ -413,7 +520,7 @@ local function SeeAll()
 	wipe(db.acks)
 	for key, char in pairs(db.characters) do
 		for id, entry in pairs(type(char.cds) == "table" and char.cds or {}) do
-			if type(entry.e) == "number" and entry.e <= now then
+			if type(entry.e) == "number" and entry.e <= now and not entry.u then
 				db.acks[key] = db.acks[key] or {}
 				db.acks[key][id] = entry.e
 			end
@@ -603,7 +710,9 @@ local function FillList()
 		for _, id in ipairs(ids) do
 			local entry = char.cds[id]
 			local text = (entry.i and ("|T%s:14:14:0:0|t "):format(entry.i) or "") .. (entry.n or id)
-			if (entry.e or 0) <= now then
+			if entry.u then -- crafted with the window closed; its end shows once the profession opens
+				list:AddDoubleLine(text, "Open " .. (entry.p or "the profession"), 1, 1, 1, 0.6, 0.6, 0.6)
+			elseif (entry.e or 0) <= now then
 				list:AddDoubleLine(text, "Ready", 1, 1, 1, 0.1, 1, 0.1)
 			else
 				list:AddDoubleLine(text, Left(entry.e - now), 1, 1, 1, 1, 1, 1)
@@ -725,8 +834,15 @@ local function Debug()
 	end
 	local now = Now()
 	for id, entry in pairs(db.characters[meKey] and db.characters[meKey].cds or {}) do
-		print(("  %s %s (%s): %s"):format(id, tostring(entry.n), tostring(entry.p),
-			entry.e <= now and "ready" or Left(entry.e - now)))
+		local state = entry.u and "crafted, end not known" or entry.e <= now and "ready" or Left(entry.e - now)
+		if type(entry.m) == "table" then
+			-- What a craft with the window closed goes by: the spell's cooldown, the learned length.
+			local info = Try(C_Spell.GetSpellCooldown, entry.m[1])
+			state = ("%s; length %s; spell %s cooldown start %s duration %s"):format(state,
+				entry.d and Left(entry.d) or "not known", tostring(entry.m[1]),
+				tostring(type(info) == "table" and info.startTime), tostring(type(info) == "table" and info.duration))
+		end
+		print(("  %s %s (%s): %s"):format(id, tostring(entry.n), tostring(entry.p), state))
 	end
 end
 
@@ -786,7 +902,7 @@ events:RegisterEvent("BAG_UPDATE_DELAYED")
 events:RegisterEvent("SPELL_UPDATE_COOLDOWN")
 events:RegisterEvent("PLAYER_REGEN_ENABLED")
 events:RegisterUnitEvent("UNIT_SPELLCAST_SUCCEEDED", "player")
-events:SetScript("OnEvent", function(_, event, arg)
+events:SetScript("OnEvent", function(_, event, arg, ...)
 	if event == "ADDON_LOADED" then
 		if arg ~= "CraftTimers" then
 			return
@@ -841,7 +957,8 @@ events:SetScript("OnEvent", function(_, event, arg)
 		Soon(ScanSpells, 1)
 	elseif event == "UNIT_SPELLCAST_SUCCEEDED" then
 		-- A craft: its cooldown shows a moment later, and the list update may come first.
-		Soon(ScanRecipes, 1.5)
-		Soon(ScanSpells, 1.5)
+		Crafted(select(2, ...)) -- unit, cast GUID, spell id
+		Soon(ScanRecipes, CRAFT_DELAY)
+		Soon(ScanSpells, CRAFT_DELAY)
 	end
 end)

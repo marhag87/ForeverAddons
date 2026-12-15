@@ -1,6 +1,7 @@
 -- CraftTimers mock: recipe cooldowns read from an open profession (shared ones as one line,
 -- short ones and other people's professions left out), the Salt Shaker and Dedicated Study,
--- the minimap button's flashing and the list. AccountLink is a stub. Asserts (PASS/FAIL).
+-- the minimap button's flashing and the list, crafts that finish with the window closed.
+-- AccountLink is a stub. Asserts (PASS/FAIL).
 local path = ...
 
 local M -- a value that can be called or indexed without end
@@ -452,4 +453,76 @@ Click()
 Check("the next pin opens where it was left", list.point[2] == env.UIParent and list.point[4] == 300)
 list:Hide() -- Escape
 Check("Escape still closes it", ListText() == "")
+
+-- 13. A craft that finishes after the window was closed (closed mid-cast; in game the line
+-- stayed "Ready"). A line as 1.0.5 saved it: no craft time, no length.
+profession = nil
+Mine().r17187 = { n = "Transmute", i = 134187, e = Now() - 100, p = "Alchemy", m = { 17187, 17563 } }
+Hover()
+Leave()
+spellCd[17187] = { startTime = clock, duration = 1.5 } -- only the global cooldown
+Fire("UNIT_SPELLCAST_SUCCEEDED", "player", "guid", 17187)
+Advance(2)
+local line = Mine().r17187
+Check("crafted with the window closed, nothing to read: not Ready", line.u and line.s == Now() - 2, line.u)
+Hover()
+Check("the list says to open the profession", ListText():find("Transmute | Open Alchemy", 1, true), ListText())
+Leave()
+Check("and it doesn't flash", not IsFlashing())
+
+-- Opened after the cooldown ended: ready now.
+Advance(48 * 3600)
+profession = { name = "Alchemy", recipes = {
+  [17187] = { name = "Transmute: Arcanite", learned = true },
+  [17563] = { name = "Transmute: Undeath to Water", learned = true },
+} }
+Fire("TRADE_SKILL_SHOW")
+Advance(1)
+line = Mine().r17187
+Check("opened once it's over: Ready", not line.u and line.e <= Now() and line.e >= Now() - 2)
+Advance(1)
+Check("and flashes", IsFlashing())
+Hover()
+Leave()
+
+-- Crafted with the window open: the length is learned.
+profession.recipes[17187].cd = 47 * 3600
+profession.recipes[17563].cd = 47 * 3600
+Fire("UNIT_SPELLCAST_SUCCEEDED", "player", "guid", 17187)
+Fire("TRADE_SKILL_LIST_UPDATE")
+Advance(2)
+line = Mine().r17187
+Check("crafted with the window open: its length is learned", line.d == 47 * 3600 and not line.u, line.d)
+profession = nil
+Advance(48 * 3600)
+
+-- Closed mid-cast again, the spell's cooldown unreadable: counted from the learned length.
+Fire("UNIT_SPELLCAST_SUCCEEDED", "player", "guid", 17563)
+local crafted = Now()
+Advance(2)
+line = Mine().r17187
+Check("closed mid-cast: ends the learned length after the craft", not line.u and line.e == crafted + 47 * 3600,
+  line.e - crafted)
+Hover()
+Check("the list counts down", ListText():find("Transmute | 1d 23h", 1, true), ListText())
+Leave()
+
+-- The spell's cooldown, when the game gives it, wins over the length (and teaches it).
+Advance(48 * 3600)
+line.d = nil
+spellCd[17187] = { startTime = clock + 0.5, duration = 46 * 3600 }
+Fire("UNIT_SPELLCAST_SUCCEEDED", "player", "guid", 17187)
+crafted = Now()
+Advance(2)
+line = Mine().r17187
+Check("closed mid-cast: the spell's cooldown is used", math.abs(line.e - (crafted + 46 * 3600)) <= 2,
+  line.e - crafted)
+Check("and its length kept", line.d == 46 * 3600, line.d)
+
+-- Other spells change nothing.
+calls = #linkCalls
+Fire("UNIT_SPELLCAST_SUCCEEDED", "player", "guid", 116) -- Frostbolt
+Advance(2)
+Check("a spell that isn't a cooldown recipe changes nothing", #linkCalls == calls)
+env.SlashCmdList.CRAFTTIMERS("debug")
 print(failed and "FAILED" or "ok")
