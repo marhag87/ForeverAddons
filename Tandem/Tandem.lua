@@ -13,6 +13,8 @@ local Util, Sets = ns.Util, ns.Sets
 local REMINDER_FOCUS = "Tandem.focus"
 local REMINDER_LOGIN = "Tandem.login"
 local INVITE_DELAY = 1.5 -- seconds after a member turns up before inviting them
+local INVITE_RETRY = 15 -- seconds before asking a member again who hasn't joined
+local INVITE_TRIES = 3 -- invites per member each time the set starts
 local RELOAD_HOLD = 20 -- seconds a muted follower stays muted after a reload while members find each other again
 local LOGIN_SETTLE = 10 -- seconds after logging in before the stance or form shown can be trusted
 local SOUND_CVAR = "Sound_EnableAllSound"
@@ -26,6 +28,7 @@ local lootDoneFor -- the group, as sorted names, we last set free-for-all for
 local lootWaiting = false -- free-for-all is waiting for combat to end
 local acceptedInvite = false -- we accepted an invite and the popup still needs closing
 local rosterTimer
+local wasGrouped -- IsInGroup() when we last told the members
 
 local function Paused()
 	return chardb.paused
@@ -237,9 +240,18 @@ local function UpdateLoot()
 end
 
 ---------------------------------------------------------------------------------------------
--- Invites. The main invites a member when they turn up, unless that would pull them, or the
--- main, into a group with other players. Members accept invites from anyone they share a set
--- with.
+-- Invites. Only the set being played counts: once all its members are online, its main invites
+-- them, unless that would pull them, or the main, into a group with anyone outside the set. A
+-- member who doesn't join is asked again, INVITE_TRIES times in all; one who joined and then
+-- left stays out until the set stops and starts again. Members accept invites from anyone they
+-- share a set with, but while a set is being played only from its members, so the main of some
+-- other set can't pull a character away from the one being played.
+
+local inviteFor -- id of the active set that invites and joined are for
+local invites = {} -- norm -> { tries, at } for members we invited
+local joined = {} -- norm -> true once seen in our group
+local arrivedAt = {} -- norm -> GetTime() a member turned up
+local inviteTimer, inviteTimerAt
 
 local function CanInvite()
 	if not IsInGroup() then
@@ -256,51 +268,109 @@ local function CanInvite()
 	return not Util.IsHidden(assistant) and assistant == true
 end
 
--- manual: from /tandem invite, which also invites a member who says they're in a group, and
--- doesn't mind who else is in ours.
-local function TryInvite(norm, manual)
-	local entry = Sets.online[norm]
-	if not entry or entry.paused or Util.UnitOf(norm) or not Sets.IsMainWith(norm) then
-		return false
-	end
-	if not manual then
-		if entry.grouped then
-			return false
-		end
-		local norms = { norm }
-		for _, m in ipairs(Util.GroupMembers()) do
-			norms[#norms + 1] = m.norm
-		end
-		if not Sets.AllShareASet(norms) then
-			return false
-		end
-	end
-	if not CanInvite() then
-		return false
-	end
-	local ok, err = pcall(C_PartyInfo.InviteUnit, entry.name)
+local function Invite(name)
+	local ok, err = pcall(C_PartyInfo.InviteUnit, name)
 	if not ok then
-		Util.Debug("couldn't invite " .. entry.name .. ": " .. tostring(err))
+		Util.Debug("couldn't invite " .. name .. ": " .. tostring(err))
 	end
 	return ok
 end
 
-function ns.Arrived(norm)
-	if Paused() or not db.features.invite then
+-- Everyone else in our group as norm -> true, or nil while a name can't be read.
+local function GroupNorms()
+	local members, complete = Util.GroupMembers()
+	if not complete then
 		return
 	end
-	C_Timer.After(INVITE_DELAY, function()
-		if not Paused() and db.features.invite then
-			TryInvite(norm, false)
-		end
+	local norms = {}
+	for _, m in ipairs(members) do
+		norms[m.norm] = true
+	end
+	return norms
+end
+
+-- Runs ns.Changed at `at`, unless a run is already due by then.
+local function CheckInvitesAt(at)
+	if inviteTimer and inviteTimerAt <= at then
+		return
+	end
+	if inviteTimer then
+		inviteTimer:Cancel()
+	end
+	inviteTimerAt = at
+	inviteTimer = C_Timer.NewTimer(at - GetTime() + 0.1, function()
+		inviteTimer = nil
+		ns.Changed()
 	end)
 end
 
-local function InviteNow(manual)
+local function UpdateInvites(id, set, isMain)
+	if id ~= inviteFor then
+		inviteFor, invites, joined = id, {}, {}
+	end
+	if not (set and isMain) or Paused() or not db.features.invite then
+		return
+	end
+	local inGroup = GroupNorms()
+	if not inGroup then
+		return
+	end
+	for norm in pairs(inGroup) do
+		if not set.members[norm] then
+			return -- someone from outside the set is in our group
+		end
+		joined[norm] = true
+	end
+	if not CanInvite() then
+		return
+	end
+	local now, nextCheck = GetTime(), nil
+	for _, name in ipairs(Sets.Others(set)) do
+		local norm = Util.Norm(name)
+		local entry, sent = Sets.online[norm], invites[norm]
+		if entry and not entry.grouped and not inGroup[norm] and not joined[norm]
+			and not (sent and sent.tries >= INVITE_TRIES) then
+			local due = sent and sent.at + INVITE_RETRY or (arrivedAt[norm] or 0) + INVITE_DELAY
+			if now >= due then
+				Util.Debug("inviting " .. entry.name .. (sent and " again" or ""))
+				Invite(entry.name)
+				invites[norm] = { tries = (sent and sent.tries or 0) + 1, at = now }
+				due = now + INVITE_RETRY
+			end
+			nextCheck = math.min(nextCheck or due, due)
+		end
+	end
+	if nextCheck then
+		CheckInvitesAt(nextCheck)
+	end
+end
+
+function ns.Arrived(norm)
+	arrivedAt[norm] = GetTime()
+end
+
+-- /tandem invite: the members of the set being played, or with none, of every set this
+-- character is the main of. Also invites a member who says they're in a group, and doesn't
+-- mind who else is in ours.
+local function InviteNow()
+	if not CanInvite() then
+		return false
+	end
+	local _, active = Sets.Active()
+	local inGroup = GroupNorms() or {}
 	local any = false
-	for norm in pairs(Sets.online) do
-		if TryInvite(norm, manual) then
-			any = true
+	for _, entry in ipairs(Sets.Mine()) do
+		if Sets.IsMain(entry.set) and (not active or entry.set == active) then
+			for _, name in ipairs(Sets.Others(entry.set)) do
+				local norm = Util.Norm(name)
+				local member = Sets.online[norm]
+				if member and not member.paused and not inGroup[norm] then
+					inGroup[norm] = true -- once, if it's in several sets
+					if Invite(member.name) then
+						any = true
+					end
+				end
+			end
 		end
 	end
 	return any
@@ -310,7 +380,12 @@ local function OnInvite(name)
 	if Util.IsHidden(name) or not name or Paused() or not db.features.invite then
 		return
 	end
-	if not Sets.AllShareASet({ Util.Norm(name) }) then
+	local norm = Util.Norm(name)
+	local _, active = Sets.Active()
+	if active and not active.members[norm] then
+		Util.Debug("not accepting " .. name .. "'s invite: not in the set you're playing")
+		return
+	elseif not active and not Sets.AllShareASet({ norm }) then
 		return
 	end
 	local ok = pcall(AcceptGroup)
@@ -338,13 +413,14 @@ function ns.Changed()
 	if not loaded then
 		return
 	end
-	local _, set = Sets.Active()
+	local id, set = Sets.Active()
 	local isMain = set and Sets.IsMain(set)
 	UpdateSound(set, isMain)
 	UpdateFocus(set, isMain)
 	UpdateLoginSpell()
 	UpdateSetBuff(set)
 	UpdateLoot()
+	UpdateInvites(id, set, isMain)
 end
 
 ---------------------------------------------------------------------------------------------
@@ -490,9 +566,6 @@ SlashCmdList.TANDEM = function(msg)
 		Util.Print("running again.")
 		Sets.AnnounceAll()
 		ns.Changed()
-		C_Timer.After(INVITE_DELAY, function()
-			InviteNow(false)
-		end)
 	elseif feature and (rest == "on" or rest == "off") then
 		db.features[feature] = rest == "on"
 		if feature == "loot" then
@@ -501,7 +574,7 @@ SlashCmdList.TANDEM = function(msg)
 		Util.Print(feature .. " " .. rest .. ".")
 		ns.Changed()
 	elseif feature == "invite" and rest == "" then
-		if not InviteNow(true) then
+		if not InviteNow() then
 			Util.Print("nobody to invite: no member of a set you're the main of is online and out of your group.")
 		end
 	elseif command == "debug" then
@@ -545,6 +618,7 @@ local function OnFirstWorld(isInitialLogin, isReloadingUi)
 		C_Timer.After(LOGIN_SETTLE + 0.5, ns.Changed)
 	end
 	loaded = true
+	wasGrouped = IsInGroup()
 	Sets.Start()
 	ns.Changed()
 end
@@ -563,6 +637,12 @@ events:SetScript("OnEvent", function(_, event, ...)
 		Sets.OnMessage(...)
 	elseif event == "GROUP_ROSTER_UPDATE" or event == "PARTY_LEADER_CHANGED" then
 		CloseInvitePopup()
+		-- The main only invites members who aren't in a group, so tell them when that changes.
+		local grouped = IsInGroup()
+		if grouped ~= wasGrouped then
+			wasGrouped = grouped
+			Sets.AnnounceOnline()
+		end
 		-- Names can take a moment to arrive after the roster changes.
 		if not rosterTimer then
 			rosterTimer = C_Timer.NewTimer(1, function()

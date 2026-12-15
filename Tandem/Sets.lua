@@ -182,16 +182,6 @@ function Sets.AllShareASet(norms)
 	return false
 end
 
--- True if this character is the main of a set that holds norm.
-function Sets.IsMainWith(norm)
-	for _, entry in ipairs(Sets.Mine()) do
-		if entry.set.members[norm] and Sets.IsMain(entry.set) then
-			return true
-		end
-	end
-	return false
-end
-
 -- A set to act on for /tandem main and /tandem unset: the one being played, else the only one.
 local function ChooseSet()
 	local id, set = Sets.Active()
@@ -226,6 +216,17 @@ function Sets.AnnounceAll()
 	for _, entry in ipairs(Sets.Mine()) do
 		for _, name in ipairs(Sets.Others(entry.set)) do
 			Hello(entry.id, entry.set, name, true)
+		end
+	end
+end
+
+-- Tells every member we've heard from our flags as they are now (paused, in a group), without
+-- asking for an answer.
+function Sets.AnnounceOnline()
+	for _, entry in pairs(online) do
+		local set = db.sets[entry.set]
+		if set then
+			Hello(entry.set, set, entry.name, false)
 		end
 	end
 end
