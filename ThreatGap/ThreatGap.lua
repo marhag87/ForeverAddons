@@ -16,6 +16,8 @@
 --   number  threat you can still add before you pull (-1200 = 1200 to go). Green while
 --           someone else has aggro; red, showing your lead, once you have it.
 --
+-- /threatgap number hides the number (or shows it again); the strips stay.
+--
 -- Forever hides threat from addons (secret values) when a mob is asked about through its
 -- nameplate, so the number is only shown for your target, focus and mouseover, where it can
 -- be read. The strips work on every mob: a bar can be fed a hidden value without the addon
@@ -75,6 +77,7 @@ end
 --------------------------------------------------------------------------------------------
 
 local role = "auto" -- saved per character: "auto", "tank" or "dps"
+local showNumber = true -- saved per character as ThreatGapCharDB.hideNumber
 local isTank = false
 local roleReason    -- why, for /threatgap
 
@@ -433,13 +436,14 @@ local function ReleaseWidget(unit)
   pool[#pool + 1] = widget
 end
 
---- Redraw one nameplate; returns whether it shows a number.
+--- Redraw one nameplate; returns whether it has a number, shown or not, so hiding the
+--- number doesn't change how often the strips refresh.
 local function Update(unit)
   local widget = widgets[unit]
   if not widget then return false end
 
   local number, good = PlateNumber(unit)
-  if number then
+  if number and showNumber then
     local color = good and GOOD_TEXT or BAD_TEXT
     widget.text:SetTextColor(color[1], color[2], color[3])
     widget.text:SetText(FormatNumber(number))
@@ -499,6 +503,7 @@ function handlers.ADDON_LOADED(name)
   if name ~= ADDON then return end
   ThreatGapCharDB = ThreatGapCharDB or {}
   role = ThreatGapCharDB.role or "auto"
+  showNumber = not ThreatGapCharDB.hideNumber
   RefreshRole()
 end
 
@@ -602,6 +607,8 @@ local function Diagnose()
   local inInstance, instanceType = IsInInstance()
   Print(("View: %s (%s). Change with /threatgap tank, dps or auto.")
     :format(isTank and "tank" or "not tanking", tostring(roleReason)))
+  Print(("Number beside the nameplate: %s. Change with /threatgap number.")
+    :format(showNumber and "shown" or "hidden"))
   Print(("In combat: %s. In instance: %s. Enemy nameplates: %d, with a number: %d.")
     :format(YesNo(InCombatLockdown()), inInstance and tostring(instanceType) or "no", count, shown))
   Print(("Strips: fed %d hidden and %d plain values, %d failed%s.")
@@ -648,9 +655,29 @@ local ROLE_MESSAGES = {
   auto = "Picking the view from your stance, form or Righteous Fury.",
 }
 
+--- /threatgap number [on | off]: without on or off it flips.
+local function SetNumber(arg)
+  if arg == "on" then
+    showNumber = true
+  elseif arg == "off" then
+    showNumber = false
+  else
+    showNumber = not showNumber
+  end
+  ThreatGapCharDB = ThreatGapCharDB or {}
+  ThreatGapCharDB.hideNumber = (not showNumber) or nil
+  UpdateAll()
+  Print(showNumber and "Showing the number beside the nameplate."
+    or "Hiding the number beside the nameplate; the strip stays.")
+end
+
 SLASH_THREATGAP1 = "/threatgap"
 SlashCmdList.THREATGAP = function(input)
-  local command = ((input or ""):match("^%s*(%S*)") or ""):lower()
+  local command, arg = (input or ""):lower():match("^%s*(%S*)%s*(%S*)")
+  if command == "number" then
+    SetNumber(arg)
+    return
+  end
   if ROLE_MESSAGES[command] then
     role = command
     ThreatGapCharDB = ThreatGapCharDB or {}

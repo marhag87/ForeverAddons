@@ -14,8 +14,10 @@ Threat on enemy nameplates: a coloured strip on every mob, and your exact threat
 - Timer: the `driver` OnUpdate refreshes everything every 0.25 s while in combat, for 5 s after, or while any plate shows a number. Events also trigger refreshes: UNIT_THREAT_LIST_UPDATE, target, focus and mouseover changes, GROUP_ROSTER_UPDATE, UNIT_PET, UPDATE_SHAPESHIFT_FORM, and PLAYER_REGEN_ENABLED/DISABLED. `playerHandlers` (UNIT_AURA, UNIT_SPELLCAST_SENT/SUCCEEDED) are registered with `RegisterUnitEvent` for "player" only.
 
 ## Interface
-- `/threatgap tank|dps|auto` sets the view. Anything else runs `Diagnose`, which prints the view and why, plate counts, bar stats, the last error, for a paladin what the game says about Righteous Fury right now and the carried reading, and the target's threat table.
-- Per-character saved variable `ThreatGapCharDB.role`.
+- `/threatgap tank|dps|auto` sets the view.
+- `/threatgap number [on|off]` (1.1.0) shows or hides the number beside the plate; with no argument it flips. Only the `SetText` in `Update` is skipped: `PlateNumber` still runs and `Update` still returns whether there is a number, so `anyShown` and the refresh timer behave exactly as with the number shown, and `Diagnose` still prints each plate's number.
+- Anything else runs `Diagnose`, which prints the view and why, whether the number is shown, plate counts, bar stats, the last error, for a paladin what the game says about Righteous Fury right now and the carried reading, and the target's threat table.
+- Per-character saved variables `ThreatGapCharDB.role` and `ThreatGapCharDB.hideNumber` (true when hidden; nil means shown).
 
 ## Decisions (keep)
 - Strips on every mob, but numbers only where threat reads plain (target, focus, mouseover). Never do arithmetic or comparisons on nameplate-token threat.
@@ -32,4 +34,4 @@ Threat on enemy nameplates: a coloured strip on every mob, and your exact threat
 
 ## Open
 - Not built: sharing each client's target threat table over party addon messages, matched by `UnitGUID` (plain in the open world), so a party member's target could show a number. The code has no comms and no GUID use.
-- Mock test: `tests/threatgap_fury_test.lua` (Righteous Fury through combat). Confirmed in game: 1.0.1 keeps the tank view through a fight.
+- Mock tests: `tests/threatgap_fury_test.lua` (Righteous Fury through combat) and `tests/threatgap_number_test.lua` (`/threatgap number`, saved across a reload, strips still refresh). Confirmed in game: 1.0.1 keeps the tank view through a fight. 1.1.0's `/threatgap number` isn't seen in game yet.
