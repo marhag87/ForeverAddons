@@ -28,6 +28,7 @@ run tandem_buff_test Tandem/Tandem.lua
 run tandem_invite_test Tandem
 run threatgap_fury_test ThreatGap/ThreatGap.lua
 run threatgap_number_test ThreatGap/ThreatGap.lua
+run sidecombattext_test SideCombatText/SideCombatText.lua
 run tq_test TrinketQueue/TrinketQueue.lua
 run aqm_offmap_test AvailableQuestsMap/Map.lua
 run aqm_offmap_test AvailableQuestsMap/Map.lua onshow

@@ -1,0 +1,10 @@
+## Interface: 16001
+## Title: Side Combat Text
+## Notes: The game's own scrolling combat text (hits and heals on you, auras, dodges, power gains, entering combat), moved off to the side. /sidetext
+## Author: Martin
+## Version: 1.0.0
+## Category: Combat
+## IconTexture: Interface\Icons\INV_Scroll_03
+## SavedVariables: SideCombatTextDB
+
+SideCombatText.lua
