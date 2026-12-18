@@ -4,7 +4,9 @@
 -- uses that trinket. Hovering a slot shows an arrow above it, which opens the character sheet's
 -- flyout with the trinkets in your bags; the one you pick goes on as soon as you're out of
 -- combat - at once if you are - and waits in the slot's corner till then. A right-click on the
--- slot drops it. Shift-drag moves the frame.
+-- slot drops it. Shift-drag moves the frame; dropped near an action bar it hangs from that bar,
+-- so it follows the bar into any window size or Edit Mode layout. With no trinket at all the
+-- frame hides, unless /trinketqueue always on.
 --
 -- The arrow and the flyout's layout are Blizzard's (PaperDollFrame.xml, EquipmentFlyout.lua),
 -- and the arrow shows on hover as the totem bar's does (MultiCastActionBarFrame.lua). All of it
@@ -28,8 +30,9 @@ local NOOP = ATTRIBUTE_NOOP or ""
 _G["BINDING_NAME_CLICK TrinketQueueSlot13:Keybind"] = "Use left trinket"
 _G["BINDING_NAME_CLICK TrinketQueueSlot14:Keybind"] = "Use right trinket"
 
-local db        -- TrinketQueueCharDB: this character's { x, y }
-local fallback  -- TrinketQueueDB: the account-wide position before 1.2, for characters without their own
+local db        -- TrinketQueueCharDB: this character's { anchor, screen }, or { x, y } from before 1.3
+local account   -- TrinketQueueDB (account-wide): always, and x, y from before 1.2 (only read), the
+                -- start for characters without a position of their own
 local queue = {}  -- slot -> { id, bag, slot, tries, at }: the trinket waiting to go on
 
 --------------------------------------------------------------------------------
@@ -185,32 +188,190 @@ holder:SetClampedToScreen(true)
 local slotButtons = {}
 local scratch = {}
 
-local function SavePosition()
-  db.x, db.y = holder:GetLeft(), holder:GetBottom()
-  holder:ClearAllPoints()
-  holder:SetPoint("BOTTOMLEFT", UIParent, "BOTTOMLEFT", db.x, db.y)
+--------------------------------------------------------------------------------
+-- Where the frame hangs
+--------------------------------------------------------------------------------
+
+-- The bars the frame can hang from: Edit Mode's action bars. Dropped within SNAP_DISTANCE of
+-- one, the frame keeps its distance from it; dropped anywhere else, from the nearest corner,
+-- edge or middle of the screen.
+local ANCHOR_BARS = { "MainActionBar", "MultiBarBottomLeft", "MultiBarBottomRight", "MultiBarRight",
+  "MultiBarLeft", "MultiBar5", "MultiBar6", "MultiBar7" }
+local SNAP_DISTANCE = 100  -- in the frame's own units, edge to edge
+
+-- A frame's left, bottom, right and top in the holder's units, or nothing if it isn't placed.
+local function Edges(frame)
+  local l, b, w, h = frame:GetRect()
+  if not l then return end
+  local s = frame:GetEffectiveScale() / holder:GetEffectiveScale()
+  return l * s, b * s, (l + w) * s, (b + h) * s
 end
 
--- Each character keeps its own position. One that hasn't moved the frame yet starts where it
--- was before positions were per character.
+-- The shortest distance between two boxes' edges; 0 if they touch or overlap.
+local function Gap(l, b, r, t, ol, ob, or_, ot)
+  local dx = math.max(0, ol - r, l - or_)
+  local dy = math.max(0, ob - t, b - ot)
+  return math.sqrt(dx * dx + dy * dy)
+end
+
+-- The shown action bar nearest the frame, if one is within SNAP_DISTANCE.
+local function NearestBar()
+  local l, b, r, t = Edges(holder)
+  if not l then return end
+  local best, bestGap
+  for _, name in ipairs(ANCHOR_BARS) do
+    local bar = _G[name]
+    if bar and bar:IsVisible() then
+      local ol, ob, or_, ot = Edges(bar)
+      local gap = ol and Gap(l, b, r, t, ol, ob, or_, ot)
+      if gap and gap <= SNAP_DISTANCE and (not bestGap or gap < bestGap) then
+        best, bestGap = name, gap
+      end
+    end
+  end
+  return best
+end
+
+-- Along one axis, which part of the frame to pin to which part of the bar. Beyond the bar's
+-- low or high end: the frame's facing edge to that end. Alongside it: whichever of the two
+-- ends or the middle lines up best, on both ("" is the middle).
+local function Side(lo, hi, olo, ohi, low, high)
+  if lo >= ohi then return low, high end
+  if hi <= olo then return high, low end
+  local toLow, toMiddle, toHigh = math.abs(lo - olo), math.abs((lo + hi) / 2 - (olo + ohi) / 2), math.abs(hi - ohi)
+  if toLow <= toMiddle and toLow <= toHigh then return low, low end
+  if toHigh <= toMiddle then return high, high end
+  return "", ""
+end
+
+local function PointName(vertical, horizontal)
+  local point = vertical .. horizontal
+  return point == "" and "CENTER" or point
+end
+
+-- Where a point of a box is.
+local function PointAt(point, l, b, r, t)
+  local x = point:find("LEFT") and l or point:find("RIGHT") and r or (l + r) / 2
+  local y = point:find("TOP") and t or point:find("BOTTOM") and b or (b + t) / 2
+  return x, y
+end
+
+-- The frame's place as it is now, as an anchor: on the named bar, or with none, on the screen
+-- point for the third of the screen its middle is in (as Blizzard places frames).
+local function AnchorHere(barName)
+  local l, b, r, t = Edges(holder)
+  local ol, ob, or_, ot = Edges(barName and _G[barName] or UIParent)
+  local point, relPoint
+  if barName then
+    local frameH, barH = Side(l, r, ol, or_, "LEFT", "RIGHT")
+    local frameV, barV = Side(b, t, ob, ot, "BOTTOM", "TOP")
+    point, relPoint = PointName(frameV, frameH), PointName(barV, barH)
+  else
+    local x, y, w, h = (l + r) / 2, (b + t) / 2, or_ - ol, ot - ob
+    point = PointName(y < ob + h / 3 and "BOTTOM" or y > ot - h / 3 and "TOP" or "",
+      x < ol + w / 3 and "LEFT" or x > or_ - w / 3 and "RIGHT" or "")
+    relPoint = point
+  end
+  local x, y = PointAt(point, l, b, r, t)
+  local rx, ry = PointAt(relPoint, ol, ob, or_, ot)
+  return { frame = barName, point = point, relPoint = relPoint, x = x - rx, y = y - ry }
+end
+
+-- Pins the frame by an anchor from AnchorHere. False if its bar doesn't exist.
+local function Place(anchor)
+  local rel = UIParent
+  if anchor.frame then
+    rel = _G[anchor.frame]
+    if not rel then return false end
+  end
+  holder:ClearAllPoints()
+  holder:SetPoint(anchor.point, rel, anchor.relPoint, anchor.x, anchor.y)
+  return true
+end
+
+local function SavePosition()
+  local bar = NearestBar()
+  db.anchor = AnchorHere(bar)
+  db.screen = bar and AnchorHere(nil) or nil  -- for a login where the bar has gone
+  db.x, db.y = nil, nil
+  Place(db.anchor)
+end
+
+-- Each character keeps its own position. One that hasn't moved the frame since 1.3 keeps its
+-- old spot (a fixed distance from the bottom left), and one that hasn't moved it at all starts
+-- where it was before positions were per character.
 local function ApplyPosition()
-  local pos = (db and db.x and db.y and db) or (fallback and fallback.x and fallback.y and fallback)
+  if db and db.anchor and (Place(db.anchor) or (db.screen and Place(db.screen))) then return end
+  local pos = (db and db.x and db.y and db) or (account and account.x and account.y and account)
   if not pos then return end
   holder:ClearAllPoints()
   holder:SetPoint("BOTTOMLEFT", UIParent, "BOTTOMLEFT", pos.x, pos.y)
 end
 
+-- While moving: Edit Mode's highlight round the bar the frame would hang from. Edit Mode's
+-- layout for it is a local in EditModeSystemTemplates.lua, so this is a copy of it. Made on
+-- the first move; without Blizzard's art (an older client) there's just no outline.
+local SELECTION_LAYOUT = {
+  TopRightCorner = { atlas = "%s-NineSlice-Corner", mirrorLayout = true, x = 8, y = 8 },
+  TopLeftCorner = { atlas = "%s-NineSlice-Corner", mirrorLayout = true, x = -8, y = 8 },
+  BottomLeftCorner = { atlas = "%s-NineSlice-Corner", mirrorLayout = true, x = -8, y = -8 },
+  BottomRightCorner = { atlas = "%s-NineSlice-Corner", mirrorLayout = true, x = 8, y = -8 },
+  TopEdge = { atlas = "_%s-NineSlice-EdgeTop" },
+  BottomEdge = { atlas = "_%s-NineSlice-EdgeBottom" },
+  LeftEdge = { atlas = "!%s-NineSlice-EdgeLeft" },
+  RightEdge = { atlas = "!%s-NineSlice-EdgeRight" },
+  Center = { atlas = "%s-NineSlice-Center", x = -8, y = 8, x1 = 8, y1 = -8 },
+}
+local outline
+local function Outline()
+  if outline == nil then
+    outline = false
+    if NineSliceUtil and NineSliceUtil.ApplyLayout then
+      local ok, frame = pcall(CreateFrame, "Frame", nil, UIParent, "NineSliceCodeTemplate")
+      if ok and frame and pcall(NineSliceUtil.ApplyLayout, frame, SELECTION_LAYOUT,
+          "editmode-actionbar-highlight") then
+        frame:SetFrameStrata("HIGH")
+        frame:Hide()
+        outline = frame
+      end
+    end
+  end
+  return outline
+end
+
+local function ShowOutline(barName)
+  local frame = Outline()
+  if not frame then return end
+  local bar = barName and _G[barName]
+  if bar then
+    frame:ClearAllPoints()
+    frame:SetAllPoints(bar)
+    frame:Show()
+  else
+    frame:Hide()
+  end
+end
+
 -- Moving: with Shift held, out of combat (the frame holds secure buttons, frozen in combat).
+local mover = CreateFrame("Frame")
+mover:Hide()
+mover:SetScript("OnUpdate", function()
+  ShowOutline(NearestBar())
+end)
+
 local function StartMove()
   if IsShiftKeyDown() and not InCombatLockdown() then
     holder.moving = true
     holder:StartMoving()
+    mover:Show()
   end
 end
 
 local function StopMove()
   if not holder.moving then return end
   holder.moving = false
+  mover:Hide()
+  ShowOutline(nil)
   holder:StopMovingOrSizing()
   SavePosition()
 end
@@ -347,11 +508,11 @@ local function UpdateSlot(b)
   end
 end
 
--- Hidden, out of combat, while you have no trinket at all.
+-- Hidden, out of combat, while you have no trinket at all, unless /trinketqueue always on.
 local function UpdateShown()
   if InCombatLockdown() then return end
   local any = GetInventoryItemID("player", 13) or GetInventoryItemID("player", 14)
-    or #BagTrinkets(13, scratch) > 0
+    or #BagTrinkets(13, scratch) > 0 or (account and account.always)
   holder:SetShown(any and true or false)
 end
 
@@ -609,7 +770,8 @@ events:SetScript("OnEvent", function(_, event, arg1)
     if arg1 == "TrinketQueue" then
       TrinketQueueCharDB = TrinketQueueCharDB or {}
       db = TrinketQueueCharDB
-      fallback = TrinketQueueDB  -- only read
+      TrinketQueueDB = TrinketQueueDB or {}
+      account = TrinketQueueDB
       ApplyPosition()
     end
     return
@@ -637,3 +799,25 @@ events:SetScript("OnUpdate", function(_, elapsed)
     UpdateSlots()
   end
 end)
+
+--------------------------------------------------------------------------------
+-- /trinketqueue: its only chat output
+--------------------------------------------------------------------------------
+
+local function Print(message)
+  DEFAULT_CHAT_FRAME:AddMessage("|cffffd100TrinketQueue:|r " .. message)
+end
+
+SLASH_TRINKETQUEUE1 = "/trinketqueue"
+SlashCmdList.TRINKETQUEUE = function(msg)
+  local command, value = (msg or ""):lower():match("^%s*(%S*)%s*(%S*)")
+  if command == "always" and (value == "on" or value == "off") then
+    account.always = value == "on" or nil
+    UpdateShown()
+    Print((account.always and "shown even without trinkets" or "hidden while you have no trinkets")
+      .. (InCombatLockdown() and ", once combat ends." or "."))
+  else
+    Print("shown without trinkets: " .. (account.always and "on" or "off")
+      .. " (for every character on this account). /trinketqueue always on|off")
+  end
+end

@@ -18,6 +18,7 @@ local bags = { [0] = { [1] = 3001, [3] = 2001 }, [1] = { [5] = 2002 } }
 local TRINKETS = { [1001] = true, [1002] = true, [2001] = true, [2002] = true }
 local cursor
 local bindings = {}
+local said = {} -- chat lines
 local pendingSwap
 local frames = {}
 local env
@@ -59,9 +60,14 @@ function Frame:SetTexture(t) self.texture = t end
 function Frame:GetWidth() return 37 end
 function Frame:SetText(t) self.text = t end
 function Frame:SetEnabled(v) self.enabled = v end
-function Frame:GetLeft() return 300 end
-function Frame:GetBottom() return 200 end
-function Frame:GetRight() return 400 end
+-- rect = { left, bottom, width, height } in the frame's own units; scale its effective scale.
+function Frame:GetRect() local r = self.rect or { 300, 200, 77, 37 } return r[1], r[2], r[3], r[4] end
+function Frame:GetLeft() return (self:GetRect()) end
+function Frame:GetBottom() return select(2, self:GetRect()) end
+function Frame:GetRight() local l, _, w = self:GetRect() return l + w end
+function Frame:GetEffectiveScale() return self.scale or 1 end
+function Frame:IsVisible() return self.shown end
+function Frame:SetAllPoints(rel) self.point = { "ALL", rel } end
 function Frame:SetPoint(point, rel, relPoint, x, y) self.point = { point, rel, relPoint, x, y } end
 function Frame:ClearAllPoints() self.point = nil end
 function Frame:StartMoving() self.isMoving = true end
@@ -77,7 +83,7 @@ local function Tick(n)
   for _ = 1, n or 1 do
     clock = clock + 0.3
     if pendingSwap then local f = pendingSwap pendingSwap = nil f() end
-    for _, f in ipairs(frames) do if f.scripts.OnUpdate then f.scripts.OnUpdate(f, 0.3) end end
+    for _, f in ipairs(frames) do if f.scripts.OnUpdate and f.shown then f.scripts.OnUpdate(f, 0.3) end end
   end
 end
 
@@ -137,11 +143,20 @@ env = setmetatable({
   SetItemButtonCount = function() end, SetItemButtonQuality = function() end,
   CooldownFrame_Set = function(cd, _, dur) cd.cd = dur end,
   GetScreenWidth = function() return 1920 end, SlashCmdList = {},
+  DEFAULT_CHAT_FRAME = { AddMessage = function(_, text) said[#said + 1] = text end },
   GetBindingKey = function(b) return bindings[b] end,
   GetBindingText = function(k, abbrev) return abbrev and (k:gsub("SHIFT%-", "s-")) or k end,
 }, { __index = _G })
 env._G = env
 env.UIParent = NewFrame("Frame", "UIParent")
+env.UIParent.rect = { 0, 0, 1920, 1080 }
+-- Two action bars: the main one at the bottom, and a right-hand one drawn at half scale.
+env.MainActionBar = NewFrame("Frame", "MainActionBar")
+env.MainActionBar.rect = { 700, 20, 500, 45 }
+env.MultiBarRight = NewFrame("Frame", "MultiBarRight")
+env.MultiBarRight.rect, env.MultiBarRight.scale = { 3700, 800, 80, 400 }, 0.5 -- 1850-1890 x 400-600 in UIParent's units
+-- Edit Mode's selection layout is a local in Blizzard's file, so there's no global for it here.
+env.NineSliceUtil = { ApplyLayout = function(f, layout, kit) f.layout, f.kit = layout, kit end }
 
 local chunk = assert(loadfile(path, "t", env))
 chunk("TrinketQueue")
@@ -299,17 +314,110 @@ Expect("a character without its own position starts at the old account-wide one"
 s13.scripts.OnDragStart(s13)
 print("drag without shift moves:", tostring(s13:GetParent().isMoving))
 shift = true
-s13.scripts.OnDragStart(s13)
-s13.scripts.OnDragStop(s13)
-Expect("shift-drag saves this character's position", env.TrinketQueueCharDB.x == 300 and env.TrinketQueueCharDB.y == 200)
-Expect("and leaves the account-wide one alone", env.TrinketQueueDB.x == 111 and env.TrinketQueueDB.y == 222)
+-- Dropped with its bottom left at 300, 200: more than 100 from any bar, so it hangs from the
+-- screen's bottom left corner, the third of the screen it's in.
+local function Drag(rect)
+  s13.scripts.OnDragStart(s13)
+  holder.rect = rect
+  Tick()
+  local outlined
+  for _, f in ipairs(frames) do
+    if f.template == "NineSliceCodeTemplate" and f.shown then outlined = f.point and f.point[2] end
+  end
+  s13.scripts.OnDragStop(s13)
+  return env.TrinketQueueCharDB.anchor, outlined
+end
+local function Is(a, frame, point, relPoint, x, y)
+  return a and a.frame == frame and a.point == point and a.relPoint == relPoint
+    and math.abs(a.x - x) < 1e-9 and math.abs(a.y - y) < 1e-9
+end
+local a, outlined = Drag({ 300, 200, 77, 37 })
+Expect("far from a bar: pinned to the screen's bottom left", Is(a, nil, "BOTTOMLEFT", "BOTTOMLEFT", 300, 200))
+Expect("... with no outline while dragging", outlined == nil)
+Expect("... the old saved spot cleared", env.TrinketQueueCharDB.x == nil and env.TrinketQueueCharDB.y == nil)
+Expect("... and the account-wide one left alone", env.TrinketQueueDB.x == 111 and env.TrinketQueueDB.y == 222)
+a = Drag({ 1300, 900, 77, 37 })
+Expect("top right third: pinned to the screen's top right", Is(a, nil, "TOPRIGHT", "TOPRIGHT", 1377 - 1920, 937 - 1080))
+
+-- 10 right of the main bar, level with its middle: hangs from the bar's right end.
+a, outlined = Drag({ 1210, 24, 77, 37 })
+Expect("next to a bar: pinned to it", Is(a, "MainActionBar", "LEFT", "RIGHT", 10, 0))
+Expect("... and moved there", holder.point and holder.point[1] == "LEFT" and holder.point[2] == env.MainActionBar
+  and holder.point[3] == "RIGHT" and holder.point[4] == 10 and holder.point[5] == 0)
+Expect("... the bar outlined while dragging", outlined == env.MainActionBar)
+Expect("... with Edit Mode's highlight", (function()
+  for _, f in ipairs(frames) do
+    if f.template == "NineSliceCodeTemplate" then
+      return f.kit == "editmode-actionbar-highlight" and f.layout.TopLeftCorner.atlas == "%s-NineSlice-Corner"
+        and not f.shown
+    end
+  end
+end)())
+Expect("... and a screen spot kept for a login without the bar",
+  Is(env.TrinketQueueCharDB.screen, nil, "BOTTOM", "BOTTOM", 1248.5 - 960, 24))
+
+-- Above the main bar's left end: bottom left on its top left.
+a = Drag({ 690, 75, 77, 37 })
+Expect("above a bar's left end: its corner", Is(a, "MainActionBar", "BOTTOMLEFT", "TOPLEFT", -10, 10))
+
+-- Alongside the half-scale bar, offsets in the frame's own units.
+a = Drag({ 1800, 500, 77, 37 })
+Expect("a bar at another scale: offsets in the frame's units", Is(a, "MultiBarRight", "RIGHT", "RIGHT", -13, 18.5))
+
+-- A hidden bar doesn't count.
+env.MainActionBar.shown = false
+a = Drag({ 1210, 24, 77, 37 })
+Expect("a hidden bar is passed over", a.frame == nil)
+env.MainActionBar.shown = true
+a = Drag({ 1210, 24, 77, 37 })
+
 holder:ClearAllPoints()
 Fire("ADDON_LOADED", "TrinketQueue") -- this character's next login
-Expect("next login: its own position", holder.point and holder.point[4] == 300 and holder.point[5] == 200)
+Expect("next login: on the bar again", holder.point and holder.point[2] == env.MainActionBar and holder.point[4] == 10)
+local bar = env.MainActionBar
+env.MainActionBar = nil
+holder:ClearAllPoints()
+Fire("ADDON_LOADED", "TrinketQueue")
+Expect("a login without the bar: the screen spot", holder.point and holder.point[2] == env.UIParent
+  and holder.point[1] == "BOTTOM")
+env.MainActionBar = bar
+-- From before 1.3: a fixed distance from the bottom left.
+env.TrinketQueueCharDB = { x = 300, y = 200 }
+holder:ClearAllPoints()
+Fire("ADDON_LOADED", "TrinketQueue")
+Expect("a spot saved before 1.3 still works", holder.point and holder.point[1] == "BOTTOMLEFT"
+  and holder.point[4] == 300 and holder.point[5] == 200)
 shift = false
 
 -- No trinkets at all: hidden.
 equipped[13], equipped[14], bags = nil, nil, { [0] = {} }
 Fire("BAG_UPDATE_DELAYED")
 print("no trinkets, frame shown:", tostring(s13:GetParent():IsShown()))
+Expect("no chat output without the command", #said == 0)
+
+-- /trinketqueue always on: shown with no trinkets too, on every character of the account.
+local slash = env.SlashCmdList.TRINKETQUEUE
+slash("always on")
+Expect("/trinketqueue always on: shown without trinkets", holder.shown)
+Expect("... saved for the account, beside the old position", env.TrinketQueueDB.always == true
+  and env.TrinketQueueDB.x == 111)
+Expect("... and said so", said[#said]:find("shown even without trinkets", 1, true) ~= nil, said[#said])
+Fire("BAG_UPDATE_DELAYED")
+Expect("... and stays shown", holder.shown)
+combat = true
+slash("ALWAYS Off")
+Expect("off in combat: changed once combat ends", holder.shown and said[#said]:find("once combat ends", 1, true) ~= nil)
+combat = false
+Fire("PLAYER_REGEN_ENABLED")
+Expect("... hidden then", not holder.shown)
+Expect("... saved as nothing", env.TrinketQueueDB.always == nil)
+slash("")
+Expect("/trinketqueue alone: the setting and how to change it", said[#said]:find("off", 1, true) ~= nil
+  and said[#said]:find("/trinketqueue always on|off", 1, true) ~= nil, said[#said])
+slash("always maybe")
+Expect("anything else: the same", said[#said] == said[#said - 1])
+env.TrinketQueueDB = nil
+Fire("ADDON_LOADED", "TrinketQueue")
+slash("always on")
+Expect("an account that never saved anything gets a table", env.TrinketQueueDB and env.TrinketQueueDB.always == true)
 print(failed and "FAILED" or "ok")

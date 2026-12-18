@@ -1,8 +1,8 @@
 ## Interface: 16001
 ## Title: TrinketQueue
-## Notes: Your two trinket slots in a frame of their own, drawn like the character sheet's. A click or a key binding uses a trinket. The arrow above a slot lists the trinkets in your bags; the one you pick goes on as soon as you're out of combat, and a right-click on the slot drops it. Shift-drag to move; each character keeps its own spot.
+## Notes: Your two trinket slots in a frame of their own, drawn like the character sheet's. A click or a key binding uses a trinket. The arrow above a slot lists the trinkets in your bags; the one you pick goes on as soon as you're out of combat, and a right-click on the slot drops it. Shift-drag to move: dropped near an action bar it hangs from that bar, and follows it into any window size or Edit Mode layout. Each character keeps its own spot. /trinketqueue always on shows it even without trinkets.
 ## Author: Martin
-## Version: 1.2
+## Version: 1.3
 ## IconTexture: Interface\PaperDoll\UI-PaperDoll-Slot-Trinket
 ## SavedVariables: TrinketQueueDB
 ## SavedVariablesPerCharacter: TrinketQueueCharDB
