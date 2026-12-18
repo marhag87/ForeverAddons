@@ -8,7 +8,8 @@
 -- quiet check every minute notices one that has gone.
 --
 -- The messages, all whispered, are kind:body with ':' between fields:
---   H:set:rev:flags      hello; flags hold p (paused), g (in a group), r (please answer)
+--   H:set:rev:flags      hello; flags hold p (paused), g (in a group), r (please answer),
+--                        n (just logged in or reloaded)
 --   S:set:rev:main:a,b   the set as the sender holds it
 --   Q:set                please send me the set
 --   U:set                the sender has removed the set, or doesn't know it
@@ -201,8 +202,9 @@ end
 ---------------------------------------------------------------------------------------------
 -- Talking to members.
 
-local function Hello(id, set, target, wantReply)
+local function Hello(id, set, target, wantReply, starting)
 	local flags = (chardb.paused and "p" or "") .. (IsInGroup() and "g" or "") .. (wantReply and "r" or "")
+		.. (starting and "n" or "")
 	Util.Whisper(target, ("H:%s:%d:%s"):format(id, set.rev, flags))
 end
 
@@ -211,11 +213,11 @@ local function SendSet(id, set, target)
 end
 
 -- Says hello to every other member of every set this character is in. Offline ones get a
--- whisper that fails quietly.
-function Sets.AnnounceAll()
+-- whisper that fails quietly. starting: we've just logged in or reloaded.
+function Sets.AnnounceAll(starting)
 	for _, entry in ipairs(Sets.Mine()) do
 		for _, name in ipairs(Sets.Others(entry.set)) do
-			Hello(entry.id, entry.set, name, true)
+			Hello(entry.id, entry.set, name, true, starting)
 		end
 	end
 end
@@ -260,7 +262,9 @@ local function Keepalive()
 end
 
 function Sets.Start()
-	C_Timer.After(2, Sets.AnnounceAll)
+	C_Timer.After(2, function()
+		Sets.AnnounceAll(true)
+	end)
 	C_Timer.NewTicker(KEEPALIVE_TICK, Keepalive)
 end
 
@@ -419,9 +423,12 @@ function handlers.H(sender, body)
 	if flags:find("r", 1, true) then
 		Hello(id, set, sender, false)
 	end
+	local starting = flags:find("n", 1, true) ~= nil
 	if arrived then
 		Util.Debug(sender .. " is online")
-		ns.Arrived(norm)
+	end
+	if arrived or starting then
+		ns.Arrived(norm, starting)
 	end
 	ns.Changed()
 end

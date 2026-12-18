@@ -243,11 +243,13 @@ end
 -- Invites. Only the set being played counts: once all its members are online, its main invites
 -- them, unless that would pull them, or the main, into a group with anyone outside the set. A
 -- member who doesn't join is asked again, INVITE_TRIES times in all; one who joined and then
--- left stays out until the set stops and starts again. Members accept invites from anyone they
+-- left stays out until they log in or reload again, or another set is played. A moment's gap
+-- in hearing from someone doesn't count: their leaving the group can look like one. Members
+-- accept invites from anyone they
 -- share a set with, but while a set is being played only from its members, so the main of some
 -- other set can't pull a character away from the one being played.
 
-local inviteFor -- id of the active set that invites and joined are for
+local inviteFor -- id of the last active set, which invites and joined are for
 local invites = {} -- norm -> { tries, at } for members we invited
 local joined = {} -- norm -> true once seen in our group
 local arrivedAt = {} -- norm -> GetTime() a member turned up
@@ -305,7 +307,8 @@ local function CheckInvitesAt(at)
 end
 
 local function UpdateInvites(id, set, isMain)
-	if id ~= inviteFor then
+	-- Kept while no set is active, so a member who blinks out and back doesn't start afresh.
+	if id and id ~= inviteFor then
 		inviteFor, invites, joined = id, {}, {}
 	end
 	if not (set and isMain) or Paused() or not db.features.invite then
@@ -345,8 +348,14 @@ local function UpdateInvites(id, set, isMain)
 	end
 end
 
-function ns.Arrived(norm)
+-- A member turned up, or said hello as they logged in or reloaded (starting): either way they
+-- get fresh invites, and starting also forgets that they left the group.
+function ns.Arrived(norm, starting)
 	arrivedAt[norm] = GetTime()
+	invites[norm] = nil
+	if starting then
+		joined[norm] = nil
+	end
 end
 
 -- /tandem invite: the members of the set being played, or with none, of every set this
@@ -653,11 +662,19 @@ events:SetScript("OnEvent", function(_, event, ...)
 	elseif event == "PARTY_INVITE_REQUEST" then
 		OnInvite((...))
 	elseif event == "UNIT_CONNECTION" then
+		-- Only a member still in the group and still offline a moment later has gone: the slot
+		-- of someone leaving the group may read as offline too.
 		local unit, isConnected = ...
 		if not Util.IsHidden(unit) and not Util.IsHidden(isConnected) and isConnected == false then
 			local name = Util.FullUnitName(unit)
 			if name then
-				Sets.OnGone(name)
+				C_Timer.After(1, function()
+					local still = Util.UnitOf(Util.Norm(name))
+					local connected = still and UnitIsConnected(still)
+					if still and not Util.IsHidden(connected) and connected == false then
+						Sets.OnGone(name)
+					end
+				end)
 			end
 		end
 	elseif event == "UNIT_SPELLCAST_SENT" then

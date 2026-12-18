@@ -2,8 +2,9 @@
 -- environment; a simulated network carries whispers, and a simulated party system handles
 -- invites, accepting and leaving. Checks that invites follow the set being played: two sets
 -- online at once where one main is also main of a bigger set holding the other's main, an
--- invite that goes nowhere, a member leaving on purpose, a member busy in another group, and
--- an invite from another set's main. Asserts (PASS/FAIL).
+-- invite that goes nowhere, a member leaving on purpose (also when her slot reads offline as
+-- she goes, or her whispers are lost for a while) and coming back after a relog, a member busy
+-- in another group, and an invite from another set's main. Asserts (PASS/FAIL).
 --
 -- Run: lua-language-server.exe tandem_invite_test.lua ../Tandem
 local addonDir = ...
@@ -68,11 +69,14 @@ end
 -- The world: characters, whispers, groups
 
 local clients = {} -- norm -> client
+-- bounce = { from, to } (norms): the next whisper between them comes back as offline
 local world = { loseInvites = 0 }
 
 local function Norm(name)
   return name:lower()
 end
+
+local UnitToNameOf -- client, unit -> name, defined with the game API below
 
 local function Fire(client, event, ...)
   if not client.online then return end
@@ -94,6 +98,11 @@ function world.Send(from, prefix, text, channel, target)
   if channel ~= "WHISPER" then return 0 end
   local to = clients[Norm(target)]
   if not to or not to.online then return 12 end -- TargetOffline
+  local b = world.bounce
+  if b and b.from == Norm(from.name) and b.to == Norm(target) then
+    world.bounce = nil
+    return 12
+  end
   Schedule(Latency(), function()
     Fire(to, "CHAT_MSG_ADDON", prefix, text, "WHISPER", from.name)
   end)
@@ -147,6 +156,18 @@ function world.Leave(name)
   local client = clients[Norm(name)]
   local g = client.group
   if not g then return end
+  -- The slot the leaver empties reads as offline to the others for a moment, while its name
+  -- still reads: a guess at what the game does, and enough to cause the bug 1.2.1 fixes.
+  for _, member in ipairs(g.members) do
+    local other = clients[Norm(member)]
+    if member ~= name then
+      for i = 1, 4 do
+        if other.env and other.env.UnitName("party" .. i) and UnitToNameOf(other, "party" .. i) == name then
+          Fire(other, "UNIT_CONNECTION", "party" .. i, false)
+        end
+      end
+    end
+  end
   local affected = { name }
   for i, member in ipairs(g.members) do
     if member == name then table.remove(g.members, i) break end
@@ -197,6 +218,8 @@ local function UnitToName(client, unit)
   end
 end
 
+UnitToNameOf = UnitToName
+
 local function NewEnv(client)
   local env = {
     GetTime = function() return clock end,
@@ -243,6 +266,10 @@ local function NewEnv(client)
       return client.group ~= nil and client.group.leader == UnitToName(client, unit)
     end,
     UnitIsGroupAssistant = function() return false end,
+    UnitIsConnected = function(unit)
+      local name = UnitToName(client, unit)
+      return name ~= nil and clients[Norm(name)].online
+    end,
     UnitClass = function() return nil end,
     InCombatLockdown = function() return false end,
     GetCVar = function(name) return client.cvars[name] or "1" end,
@@ -414,15 +441,34 @@ Run(60)
 Check("an invite that went nowhere is sent again: all five in one group",
   SameGroup({ "Ben Big", "Ada Two", "Ada Three", "Ada Four", "Ada Five" }, "Ben Big"), GroupOf("Ben Big"))
 
--- 3. A member who leaves on purpose isn't pulled back.
+-- 3. A member who leaves on purpose isn't pulled back, though her slot read as offline for a
+-- moment as she left (world.Leave).
 world.Leave("Ada Five")
 Run(120)
 Check("a member who left isn't invited again", clients[Norm("Ada Five")].group == nil, GroupOf("Ada Five"))
+
+-- A whisper from the main to her comes back as offline, so the main drops her, until her
+-- next keepalive brings her back: still not pulled back in.
+world.bounce = { from = Norm("Ben Big"), to = Norm("Ada Five") }
+Run(300)
+Check("the main did lose her for a while", world.bounce == nil)
+Check("nor after the main lost and found her again", clients[Norm("Ada Five")].group == nil, GroupOf("Ada Five"))
 
 -- /tandem invite still brings them back on request.
 Slash("Ben Big", "invite")
 Run(5)
 Check("/tandem invite brings them back", SameGroup({ "Ben Big", "Ada Two", "Ada Three", "Ada Four", "Ada Five" }, "Ben Big"),
+  GroupOf("Ben Big"))
+
+-- She leaves again, logs out and back in: the main invites her as at any login.
+world.Leave("Ada Five")
+Run(5)
+Fire(clients[Norm("Ada Five")], "PLAYER_LOGOUT")
+clients[Norm("Ada Five")].online = false
+Run(30)
+Login("Ada Five")
+Run(30)
+Check("after she logs in again, she's invited", SameGroup({ "Ben Big", "Ada Two", "Ada Three", "Ada Four", "Ada Five" }, "Ben Big"),
   GroupOf("Ben Big"))
 
 for _, c in pairs(clients) do
