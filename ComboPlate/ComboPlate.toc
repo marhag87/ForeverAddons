@@ -1,0 +1,9 @@
+## Interface: 16001
+## Title: Combo Plate
+## Notes: Your combo points on your target's nameplate, with the game's own combo point gems. /comboplate
+## Author: Martin
+## Version: 1.0.0
+## Category: Combat
+## IconTexture: Interface\Icons\Ability_Rogue_Eviscerate
+
+ComboPlate.lua
