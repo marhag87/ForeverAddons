@@ -20,6 +20,7 @@ run upkeep_loading_test Upkeep/Upkeep.lua nocache
 run upkeep_loading_test Upkeep/Upkeep.lua nospell
 run upkeep_selfbuff_test Upkeep/Upkeep.lua mage
 run upkeep_selfbuff_test Upkeep/Upkeep.lua paladin
+run upkeep_selfbuff_test Upkeep/Upkeep.lua druid
 run upkeep_selfbuff_test Upkeep/Upkeep.lua target
 run upkeep_selfbuff_test Upkeep/Upkeep.lua magetarget
 run upkeep_selfbuff_test Upkeep/Upkeep.lua druidtarget

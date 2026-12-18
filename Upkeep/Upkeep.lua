@@ -41,6 +41,17 @@ local SELF_BUFFS = {
       { 2383 },  -- Find Herbs, known once you have trained Herbalism
     },
   },
+  DRUID = {
+    {
+      { 1126, 5232, 6756, 5234, 8907, 9884, 9885 },  -- Mark of the Wild
+      { 21849, 21850 },  -- Gift of the Wild, the group version
+      duration = 30 * 60,
+    },
+    {
+      { 467, 782, 1075, 8914, 9756, 9910 },  -- Thorns
+      duration = 10 * 60,
+    },
+  },
   MAGE = {
     {
       { 1459, 1460, 1461, 10156, 10157 },  -- Arcane Intellect

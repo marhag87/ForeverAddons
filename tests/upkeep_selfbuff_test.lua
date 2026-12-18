@@ -2,6 +2,7 @@ clock = 0
 -- Upkeep mock: class self buffs read from auras. Mode "mage": Arcane Intellect and the
 -- armors. Mode "paladin": an aura, which never runs out and counts only when it is yours, and
 -- Righteous Fury, only while Upkeep.KeepBuff asks for it, with a 5 minute early warning.
+-- Mode "druid": Mark of the Wild, which Gift of the Wild also satisfies, and Thorns.
 -- Mode "target": a paladin's target row offers blessings to players, not to friendly NPCs or
 -- pets. Asserts (PASS/FAIL).
 local path, mode = ...
@@ -63,6 +64,7 @@ local KNOWN = ({
   magetarget = { [1459] = true, [1460] = true, [1461] = true, [10156] = true, [10157] = true },
   -- Mark of the Wild rank 7, Thorns rank 6
   druidtarget = { [9885] = true, [9910] = true },
+  druid = { [9885] = true, [9910] = true },
   -- Fortitude rank 6, Prayer of Fortitude rank 2, Divine Spirit rank 4, Shadow Protection rank 3
   priesttarget = { [10938] = true, [21564] = true, [27841] = true, [10958] = true },
 })[mode] or { [1459] = true, [1460] = true, [1461] = true, [168] = true, [7300] = true, [7301] = true, [7302] = true }
@@ -79,7 +81,7 @@ local env = setmetatable({
   CreateFrame = NewFrame,
   UnitClass = function()
     if mode == "paladin" or mode == "target" then return "Paladin", "PALADIN" end
-    if mode == "druidtarget" then return "Druid", "DRUID" end
+    if mode == "druidtarget" or mode == "druid" then return "Druid", "DRUID" end
     if mode == "priesttarget" then return "Priest", "PRIEST" end
     return "Mage", "MAGE"
   end,
@@ -280,6 +282,17 @@ elseif mode == "magetarget" or mode == "druidtarget" or mode == "priesttarget" t
   Fire("PLAYER_TARGET_CHANGED")
   Tick()
   Check("no target: none", TargetShown(), "")
+elseif mode == "druid" then
+  Check("nothing up: Mark of the Wild and Thorns, cast on you", Shown(), "9885@player 9910@player")
+  auras = { Aura(21850, "party1"), Aura(9910, "party1", 600) }
+  Tick()
+  Check("someone's Gift of the Wild and Thorns count", Shown(), "")
+  auras = { Aura(9884), Aura(9910, "player", 600) }
+  Tick()
+  Check("a lower rank of the Mark counts as missing", Shown(), "9885@player")
+  auras = { Aura(9885) }
+  Tick()
+  Check("Thorns gone: Thorns", Shown(), "9910@player")
 else
   Check("nothing up: Arcane Intellect and Ice Armor", Shown(), "1461@player 7302@player")
   auras = { Aura(1461, "party1"), Aura(7301) }  -- another mage's Intellect, your Frost Armor
