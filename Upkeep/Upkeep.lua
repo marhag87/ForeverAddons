@@ -1775,7 +1775,8 @@ end
 -- cast on your target, in full colour; a click casts it on them. Duration is ignored; the
 -- question is only whether a cast of yours would add anything. Only players: a friendly NPC
 -- (a quest giver, a guard) can be assisted too but isn't worth a buff, and pets can't take
--- a blessing.
+-- a blessing. These show in rested areas and while mounted too: targeting someone in town
+-- is when you'd buff them.
 local function UpdateTarget()
   wipe(targetWanted)
   if UnitExists("target") and not UnitIsDead("target") and not UnitIsUnit("target", "player") then
@@ -1795,6 +1796,7 @@ local function UpdateTarget()
       TargetBuffReminders(targetWanted)
     end
   end
+  for _, e in ipairs(targetWanted) do e.resting = true end
   Sync(targetRow, targetOwned, targetWanted)
   local combat, pulse = UnitAffectingCombat("player"), Pulse()
   DrawPlainRow(targetPlain, Pending(targetRow, targetPending), combat, pulse)

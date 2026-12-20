@@ -4,8 +4,10 @@ clock = 0
 -- Righteous Fury, only while Upkeep.KeepBuff asks for it, with a 5 minute early warning.
 -- Mode "druid": Mark of the Wild, which Gift of the Wild also satisfies, and Thorns.
 -- Mode "target": a paladin's target row offers blessings to players, not to friendly NPCs or
--- pets. Asserts (PASS/FAIL).
+-- pets, and keeps offering them in rested areas and while mounted, where the reminders on
+-- you hide. Asserts (PASS/FAIL).
 local path, mode = ...
+local restingNow, mountedNow = false, false
 local target -- { player = true for a player, pet = true for a pet }, nil for no target
 
 local M -- a value that can be called or indexed without end
@@ -87,8 +89,8 @@ local env = setmetatable({
   end,
   InCombatLockdown = function() return lockdown end,
   UnitAffectingCombat = function() return combat end,
-  IsResting = function() return false end,
-  IsMounted = function() return false end,
+  IsResting = function() return restingNow end,
+  IsMounted = function() return mountedNow end,
   GetTime = function() return clock end,
   RegisterStateDriver = function(f, state, cond) f.driver = cond end,
   IsSpellKnown = function(id) return KNOWN[id] == true end,
@@ -247,6 +249,22 @@ elseif mode == "target" then
   Fire("PLAYER_TARGET_CHANGED")
   Tick()
   Check("a player again: offered again", TargetShown(), "19740@target")
+  Check("out of town: the blessing for you as well", Shown(), "19740@player 19740@target")
+  -- Rested areas and mounts hide the reminders on you, not what you'd cast on your target.
+  restingNow = true
+  Fire("PLAYER_UPDATE_RESTING")
+  Tick()
+  Check("in a rested area: only the target's blessing", Shown(), "19740@target")
+  restingNow, mountedNow = false, true
+  Tick()
+  Check("mounted: only the target's blessing", Shown(), "19740@target")
+  target = { player = true }
+  Fire("PLAYER_TARGET_CHANGED")
+  Tick()
+  Check("mounted, a new target: offered", Shown(), "19740@target")
+  mountedNow = false
+  Tick()
+  Check("dismounted: the blessing for you is back", Shown(), "19740@player 19740@target")
   target = nil
   Fire("PLAYER_TARGET_CHANGED")
   Tick()
@@ -265,6 +283,9 @@ elseif mode == "magetarget" or mode == "druidtarget" or mode == "priesttarget" t
     Case("someone's Arcane Brilliance counts", { Aura(23028, "party1") }, "")
     Case("a lower rank counts as missing", { Aura(1461, "party1") }, "10157@target")
     Case("your rank from someone else: nothing", { Aura(10157, "party1") }, "")
+    restingNow = true
+    Case("in a rested area: still offered", {}, "10157@target")
+    restingNow = false
     Case("an NPC: nothing", {}, "", false)
     combat, lockdown = true, true
     Case("in combat, with nothing readable: nothing", {}, "")
