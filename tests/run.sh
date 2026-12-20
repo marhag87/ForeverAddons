@@ -25,6 +25,7 @@ run upkeep_selfbuff_test Upkeep/Upkeep.lua target
 run upkeep_selfbuff_test Upkeep/Upkeep.lua magetarget
 run upkeep_selfbuff_test Upkeep/Upkeep.lua druidtarget
 run upkeep_selfbuff_test Upkeep/Upkeep.lua priesttarget
+run upkeep_poison_test Upkeep/Upkeep.lua
 run tandem_buff_test Tandem/Tandem.lua
 run tandem_invite_test Tandem
 run threatgap_fury_test ThreatGap/ThreatGap.lua

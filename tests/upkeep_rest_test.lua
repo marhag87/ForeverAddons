@@ -2,7 +2,8 @@ restingNow = false
 mountedNow = false
 clock = 0
 -- Upkeep mock: rested areas and being mounted hide reminders, except ones added with
--- resting = true. The mounted part asserts (PASS/FAIL).
+-- resting = true, and /upkeep rested show|hide. The mounted and setting parts assert
+-- (PASS/FAIL).
 local path = ...
 
 local M -- a value that can be called or indexed without end
@@ -74,6 +75,8 @@ local env = setmetatable({
   issecretvalue = function() return false end,
   wipe = function(t) for k in pairs(t) do t[k] = nil end return t end,
   SlashCmdList = {},
+  print = function(...) said = table.concat({ ... }, " ") end,
+  UpkeepDB = false,  -- the game's nil before the first save (nil here would mean the mock)
   Upkeep = nil,
 }, { __index = function(_, k) local v = _G[k]; if v ~= nil then return v end return M end })
 env.TargetFrame = NewFrame("Frame", "TargetFrame")
@@ -180,4 +183,32 @@ Fire("PLAYER_REGEN_ENABLED")
 Expect("after that combat: only c shown", Shown() == "444")
 mountedNow = false
 Tick()
+
+-- /upkeep rested show|hide: the reminders on you in rested areas, saved for the account.
+local slash = env.SlashCmdList.UPKEEP
+restingNow = true
+Fire("PLAYER_UPDATE_RESTING")
+Expect("in a rested area: only c shown", Shown() == "444")
+slash("rested")
+Expect("/upkeep rested says they hide", said and said:find("reminders hide", 1, true) ~= nil)
+slash("rested show")
+Expect("rested show: all three shown in the rested area", Shown() == "333,444,20217")
+Expect("rested show: saved", type(env.UpkeepDB) == "table" and env.UpkeepDB.showRested == true)
+Expect("rested show: said", said and said:find("reminders show", 1, true) ~= nil)
+mountedNow = true
+Tick()
+Expect("rested show, mounted: still only c", Shown() == "444")
+mountedNow = false
+Tick()
+Expect("rested show, dismounted: all three again", Shown() == "333,444,20217")
+combat, lockdown = true, true
+slash("rested hide")
+Expect("rested hide in combat: nothing moves until combat ends", Shown() == "333,444,20217")
+combat, lockdown = false, false
+Fire("PLAYER_REGEN_ENABLED")
+Expect("rested hide, after combat: only c", Shown() == "444")
+Expect("rested hide: nothing saved", env.UpkeepDB.showRested == nil)
+restingNow = false
+Fire("PLAYER_UPDATE_RESTING")
+Expect("out of town: all three", Shown() == "333,444,20217")
 print(failed and "FAILED" or "ok")

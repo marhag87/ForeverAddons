@@ -1,8 +1,9 @@
 ## Interface: 16001
 ## Title: Upkeep
-## Notes: Duration bar for your Paladin seal, a reminder when none of your own blessings is on you, and the blessings or class buffs (Arcane Intellect, Fortitude, Mark of the Wild...) you could still cast on your target. Also reminds you of a missing weapon enchant or self buff for your class, and of Find Minerals or Find Herbs if you know Mining or Herbalism, and below the level cap of food that adds experience and of a Cozy Sleeping Bag. Every reminder is a button that casts what's missing and shows its tooltip; one that comes up in combat is a plain icon until the fight ends. In inns and cities, and while mounted, the ones for you stay hidden; the ones for your target don't. Other addons can add reminders of their own, or ask it to keep a buff up.
+## Notes: Duration bar for your Paladin seal, a reminder when none of your own blessings is on you, and the blessings or class buffs (Arcane Intellect, Fortitude, Mark of the Wild...) you could still cast on your target. Also reminds you of a missing weapon enchant or self buff for your class (for a Rogue, every poison in your bags: left click for the main hand, right click for the off hand), and of Find Minerals or Find Herbs if you know Mining or Herbalism, and below the level cap of food that adds experience and of a Cozy Sleeping Bag. Every reminder is a button that casts what's missing and shows its tooltip; one that comes up in combat is a plain icon until the fight ends. In inns and cities, and while mounted, the ones for you stay hidden; the ones for your target don't. /upkeep rested show keeps them up in inns and cities. Other addons can add reminders of their own, or ask it to keep a buff up.
 ## Author: Martin
-## Version: 2.26
+## Version: 2.27
+## SavedVariables: UpkeepDB
 ## IconTexture: Interface\Icons\Ability_Warrior_BattleShout
 
 Upkeep.lua

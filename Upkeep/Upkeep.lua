@@ -126,9 +126,12 @@ local TARGET_BUFFS = {
 -- tooltip is how its line starts on the weapon's tooltip; the rank follows as a number
 -- or a roman numeral, or not at all for rank 1 ("Rockbiter 2 (56 min)", "Instant
 -- Poison II"). You can apply an option if you know one of its spells, or carry one of
--- its items (poisons); either list holds every rank, lowest first, so a position is a
--- rank. Each equipped weapon is checked on its own, so dual wielding gets an icon each.
+-- its items; either list holds every rank, lowest first, so a position is a rank. Each
+-- equipped weapon is checked on its own, so dual wielding gets an icon each.
 -- early, in seconds, works as for SELF_BUFFS and covers all of a class's enchants.
+-- bagged: the items are found in your bags by name instead, read like the weapon's line
+-- ("Instant Poison II" is rank 2), and the reminders are one per kind you carry rather
+-- than one per weapon (PoisonReminders).
 local WEAPON_ENCHANTS = {
   SHAMAN = {
     early = 5 * 60,
@@ -137,10 +140,15 @@ local WEAPON_ENCHANTS = {
     { tooltip = "Frostbrand", spells = { 8033, 8038, 10456, 16355, 16356 } },
     { tooltip = "Windfury", spells = { 8232, 8235, 10486, 16362 } },
   },
-  -- ROGUE = {
-  --   { tooltip = "Instant Poison", items = { <item ids, rank I first> } },
-  --   { tooltip = "Deadly Poison", items = { ... } },
-  -- },
+  ROGUE = {
+    early = 5 * 60,
+    bagged = true,
+    { tooltip = "Instant Poison" },
+    { tooltip = "Deadly Poison" },
+    { tooltip = "Wound Poison" },
+    { tooltip = "Crippling Poison" },
+    { tooltip = "Mind-numbing Poison" },
+  },
 }
 
 -- Nothing is saved between sessions: the defaults are the layout, and the blessing or
@@ -585,6 +593,7 @@ local function ShowEntryTooltip(owner, e)
   else
     GameTooltip:SetText(e.tooltip, 1, 1, 1, 1, true)
   end
+  if e.hint then GameTooltip:AddLine(e.hint, 0.1, 1, 0.1, true) end
   GameTooltip:Show()
 end
 
@@ -686,11 +695,17 @@ end
 
 -- In a rested area - an inn or a city - and while mounted, reminders stay out of the way,
 -- except those added with resting = true (such as a lure reminder, for fishing in town).
--- They are kept, not removed, and come back as you leave or dismount.
+-- They are kept, not removed, and come back as you leave or dismount. /upkeep rested show
+-- keeps them up in rested areas (UpkeepDB.showRested, for every character on the account);
+-- they still hide while mounted.
 local resting = false  -- in a rested area or mounted
 
+local function ShowRested()
+  return type(UpkeepDB) == "table" and UpkeepDB.showRested == true
+end
+
 local function Resting()
-  if IsResting() == true then return true end
+  if IsResting() == true and not ShowRested() then return true end
   local mounted = IsMounted()
   return not isSecret(mounted) and mounted == true
 end
@@ -815,6 +830,7 @@ local function RowAdd(row, id, info)
   end
   e.icon = info.icon or "Interface/Icons/INV_Misc_QuestionMark"
   e.tooltip, e.glow, e.desaturate = info.tooltip, info.glow ~= false, info.desaturate ~= false
+  e.hint = info.hint
   e.item, e.spell = tonumber(info.item), tonumber(info.spell)
   local wasShown = Shown(e)
   e.resting = info.resting == true
@@ -923,6 +939,7 @@ selfRow.place = PlaceSelfRow
 --                  the icon shows how many you carry.
 -- info.spell:      a spell id; mouseover shows that spell's own tooltip.
 -- info.tooltip:    text shown on mouseover, when neither item nor spell is given.
+-- info.hint:       a green line added under the tooltip, such as what each click does.
 -- info.glow:       false to stay unlit in combat.
 -- info.desaturate: false to show the icon in full colour, unlit.
 -- info.resting:    true to show it in rested areas and while mounted too, where reminders
@@ -1010,9 +1027,28 @@ local function ItemIcon(id)
   if ok and t ~= nil and not isSecret(t) then return t end
 end
 
+local RankAfterName  -- reads the rank after a name; defined with the tooltip reading below
+
+-- Poisons (bagged options): the Poisons trade skill makes them, and Instant Poison stands
+-- in for them while your bags hold none (PoisonReminders).
+local POISONS_SPELL = 2842
+local INSTANT_POISON = 6947  -- the item, rank I
+local POISON_RETRIES = 5     -- later looks at bags whose item names hadn't loaded
+local poisonsKnown = false
+local poisonRetries, poisonRetryPending = 0, false
+
+local function KnowsSpell(id)
+  for _, f in ipairs({ IsSpellKnown, IsPlayerSpell }) do
+    local ok, yes = pcall(f, id)
+    if ok and not isSecret(yes) and yes then return true end
+  end
+  return false
+end
+
 -- Which options you can apply, and at what rank: a spell you know, or an item you carry.
--- bestSpell or bestItem is what a click on the reminder uses.
-local function SeedWeaponEnchants()
+-- bestSpell or bestItem is what a click on the reminder uses. retry is true for a later
+-- look at bags whose item names hadn't loaded.
+local function SeedWeaponEnchants(retry)
   for _, opt in ipairs(weaponOptions) do
     opt.best, opt.bestSpell, opt.bestItem = nil, nil, nil
     for rank, id in ipairs(opt.spells or {}) do
@@ -1028,6 +1064,39 @@ local function SeedWeaponEnchants()
         opt.icon = ItemIcon(id) or opt.icon
       end
     end
+  end
+  if not weaponOptions.bagged then return end
+  poisonsKnown = KnowsSpell(POISONS_SPELL)
+  if not retry then poisonRetries = 0 end
+  if not (C_Container and C_Item and C_Item.GetItemNameByID) then return end
+  -- The best rank of each kind your bags hold, by name.
+  local loading = false
+  for bag = 0, tonumber(NUM_BAG_SLOTS) or 4 do
+    for slot = 1, C_Container.GetContainerNumSlots(bag) or 0 do
+      local id = C_Container.GetContainerItemID(bag, slot)
+      if id and not isSecret(id) then
+        local name = C_Item.GetItemNameByID(id)
+        if name == nil then
+          loading = true
+        elseif not isSecret(name) then
+          for _, opt in ipairs(weaponOptions) do
+            local rank = name:sub(1, #opt.tooltip) == opt.tooltip and RankAfterName(name:sub(#opt.tooltip + 1))
+            if rank and rank > (opt.best or 0) then
+              opt.best, opt.bestItem = rank, id
+              opt.icon = ItemIcon(id) or opt.icon
+            end
+          end
+        end
+      end
+    end
+  end
+  if loading and poisonRetries < POISON_RETRIES and not poisonRetryPending then
+    poisonRetries = poisonRetries + 1
+    poisonRetryPending = true
+    C_Timer.After(3, function()
+      poisonRetryPending = false
+      SeedWeaponEnchants(true)
+    end)
   end
 end
 
@@ -1087,7 +1156,7 @@ end
 
 -- The rank in what follows an enchant's name on the tooltip: " 2", " II", or nothing
 -- for rank 1. nil when something else follows, such as "Windfury Totem 1".
-local function RankAfterName(rest)
+function RankAfterName(rest)
   local n = rest:match("^ (%d+)")
   if n then return tonumber(n) end
   local numeral = rest:match("^ ([IVX]+)%f[%A]")
@@ -1183,6 +1252,25 @@ local function ReadWeapon(slot)
   end
 end
 
+-- Whether a weapon wants your enchant: true, its reading (false for none), the option on
+-- it, and whether that is outranked or ending soon. Nothing when it doesn't, or before it
+-- has been read: absence is unproven until then.
+local function WeaponNeed(slot, now)
+  -- A fishing pole wants a lure, not your class's enchant.
+  if not HasWeapon(slot) or (slot == 16 and HoldingFishingPole()) then return end
+  ReadWeapon(slot)
+  local st = weaponState[slot]
+  if st == nil then return end
+  if st and st.exp and st.exp <= now then st = false end
+  -- A lower rank than you can apply counts as missing; an unknown rank does not.
+  local opt = st and st.option and weaponOptions[st.option]
+  local outranked = opt and st.rank and opt.best and opt.best > st.rank
+  -- So does one running out within the class's early warning.
+  local early = weaponOptions.early
+  local endingSoon = st and st.exp and early and st.exp - now <= early
+  if not st or outranked or endingSoon then return true, st, opt, outranked, endingSoon end
+end
+
 -- Adds a reminder to out for each weapon whose enchant is missing or outranked, main hand
 -- first.
 local function WeaponReminders(out)
@@ -1196,36 +1284,69 @@ local function WeaponReminders(out)
   if not available then return end
   local now = GetTime()
   for _, slot in ipairs(WEAPON_SLOTS) do
-    -- A fishing pole wants a lure, not your class's enchant.
-    if HasWeapon(slot) and not (slot == 16 and HoldingFishingPole()) then
-      ReadWeapon(slot)
-      local st = weaponState[slot]
-      -- Nothing read yet means absence is unproven.
-      if st ~= nil then
-        if st and st.exp and st.exp <= now then st = false end
-        -- A lower rank than you can apply counts as missing; an unknown rank does not.
-        local opt = st and st.option and weaponOptions[st.option]
-        local outranked = opt and st.rank and opt.best and opt.best > st.rank
-        -- So does one running out within the class's early warning.
-        local early = weaponOptions.early
-        local endingSoon = st and st.exp and early and st.exp - now <= early
-        if not st or outranked or endingSoon then
-          -- The outranked or ending option when you can apply it, else the one last on
-          -- this weapon, else the one last cast, else the first you can apply.
-          local pick = (outranked or (endingSoon and opt and opt.best)) and st.option or nil
-          local seen = weaponLast[slot]
-          if not pick and seen and weaponOptions[seen].best then pick = seen end
-          if not pick and lastWeaponOption and weaponOptions[lastWeaponOption].best then
-            pick = lastWeaponOption
-          end
-          pick = pick or available
-          local entry = WeaponEntry(slot, weaponOptions[pick])
-          -- An early warning for one still up doesn't glow; only a gap does.
-          entry.glow = not st or outranked or false
-          out[#out + 1] = entry
-        end
+    local need, st, opt, outranked, endingSoon = WeaponNeed(slot, now)
+    if need then
+      -- The outranked or ending option when you can apply it, else the one last on
+      -- this weapon, else the one last cast, else the first you can apply.
+      local pick = (outranked or (endingSoon and opt and opt.best)) and st.option or nil
+      local seen = weaponLast[slot]
+      if not pick and seen and weaponOptions[seen].best then pick = seen end
+      if not pick and lastWeaponOption and weaponOptions[lastWeaponOption].best then
+        pick = lastWeaponOption
       end
+      pick = pick or available
+      local entry = WeaponEntry(slot, weaponOptions[pick])
+      -- An early warning for one still up doesn't glow; only a gap does.
+      entry.glow = not st or outranked or false
+      out[#out + 1] = entry
     end
+  end
+end
+
+-- Poisons (bagged options): while either weapon wants one, a button for each kind in your
+-- bags, at the best rank you carry. A left click puts it on the main hand, a right click
+-- on the off hand when that holds a weapon. With none in your bags, once you know Poisons,
+-- Instant Poison stands in and a click opens Poisons to make some. As above, they glow in
+-- combat for a gap, not for an early warning.
+local function PoisonReminders(out)
+  local now = GetTime()
+  local need, gap = false, false
+  for _, slot in ipairs(WEAPON_SLOTS) do
+    local wants, st, _, outranked = WeaponNeed(slot, now)
+    if wants then
+      need = true
+      gap = gap or not st or outranked or false
+    end
+  end
+  if not need then return end
+  local mainHand = HasWeapon(16) and not HoldingFishingPole()
+  local offHand = HasWeapon(17)
+  local carried = false
+  for i, opt in ipairs(weaponOptions) do
+    if opt.bestItem then
+      carried = true
+      local use = "/use item:" .. opt.bestItem .. "\n/use "
+      local click, hints = {}, {}
+      if mainHand then
+        click.type1, click.macrotext1 = "macro", use .. 16
+        hints[#hints + 1] = "Left-click: main hand."
+      end
+      if offHand then
+        click.type2, click.macrotext2 = "macro", use .. 17
+        hints[#hints + 1] = "Right-click: off hand."
+      end
+      out[#out + 1] = {
+        id = "Upkeep.poison" .. i, icon = opt.icon, item = opt.bestItem, click = click,
+        glow = gap, hint = table.concat(hints, " "),
+      }
+    end
+  end
+  if not carried and poisonsKnown then
+    out[#out + 1] = {
+      id = "Upkeep.poison0", icon = ItemIcon(INSTANT_POISON), item = INSTANT_POISON,
+      click = { type = "spell", spell = POISONS_SPELL }, glow = gap,
+      hint = "None in your bags. Click to open Poisons.",
+    }
   end
 end
 
@@ -1636,7 +1757,11 @@ local function UpdateSelf()
   if isPaladin then
     selfWanted[#selfWanted + 1] = BlessingReminder()
   end
-  WeaponReminders(selfWanted)
+  if weaponOptions.bagged then
+    PoisonReminders(selfWanted)
+  else
+    WeaponReminders(selfWanted)
+  end
   SelfBuffReminders(selfWanted)
   XPReminders(selfWanted)
   Sync(selfRow, selfOwned, selfWanted)
@@ -2051,10 +2176,20 @@ end)
 SLASH_UPKEEP1 = "/upkeep"
 SlashCmdList.UPKEEP = function(msg)
   msg = (msg or ""):lower():match("^%s*(.-)%s*$")
+  local command, value = msg:match("^(%S*)%s*(%S*)")
   if msg == "debug" then
     Debug()
+  elseif command == "rested" then
+    if value == "show" or value == "hide" then
+      if type(UpkeepDB) ~= "table" then UpkeepDB = {} end
+      UpkeepDB.showRested = value == "show" or nil
+      UpdateResting()
+    end
+    print("Upkeep: in inns and cities your reminders " .. (ShowRested() and "show" or "hide")
+      .. " (on every character; they still hide while mounted). /upkeep rested show|hide")
   else
-    print("Upkeep: /upkeep debug shows what it reads. Previewing the seal bar.")
+    print("Upkeep: /upkeep debug shows what it reads; /upkeep rested show|hide shows or hides"
+      .. " your reminders in inns and cities. Previewing the seal bar.")
     if not bar:IsShown() then sealCast = { name = "Seal (preview)", start = GetTime() } end
   end
 end
