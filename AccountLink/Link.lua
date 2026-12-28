@@ -3,8 +3,9 @@
 -- accounts.
 --
 -- Two accounts pair once: a popup on the other client confirms, and both keep a shared secret.
--- While a character from each is in the same group, they prove the secret to each other and hold
--- a session. Every two accounts that share data pair with each other (five accounts: ten pairs);
+-- While both are online, grouped or not, they prove the secret to each other and hold a session.
+-- They find each other by whisper: each account knows the names of the others' characters and
+-- pings them at login. A ping to the group covers characters the others haven't heard of. Every two accounts that share data pair with each other (five accounts: ten pairs);
 -- /alink pair with no name asks everyone in the party not paired yet.
 --
 -- Addons register datasets: tables keyed by character. This account's characters are its own;
@@ -38,7 +39,9 @@ ns.Link = Link
 
 AccountLink = {}
 
-local PING_INTERVAL = 60 -- seconds between looking for the other account while not connected
+local PING_INTERVAL = 60 -- seconds between looking for the other account in our group while not connected
+local CALL_INTERVAL = 300 -- seconds between whispering its known characters, after two rounds a minute apart
+local MAX_NAMES = 60 -- characters remembered per partner from the lists they send
 local INTRO_COOLDOWN = 5 -- seconds before answering another ping from the same name
 local FLUSH_DELAY = 1.5 -- seconds to collect changes before sending them
 local PAIR_TIMEOUT = 60 -- seconds a pairing request stays open
@@ -48,21 +51,22 @@ local QUIET_BEFORE_CHECK = 30 -- seconds without traffic before a check, so copi
 
 local db -- AccountLinkDB
 local ready = false
--- name -> { name, spec, shadows, dirty, asked, recheck }, where per character key:
---   shadows: { partner, rev, data, pending, sentAt }, what the partner holds of it
+local datasets = {} -- name -> { name, spec }
+local order = {} -- dataset names in the order they registered
+-- partner account id -> { id, name, norm, started, boot, lastDoc, lastCheck, theirs, manifests, sync }
+-- for the session's other character. theirs[dataset] = set of its own keys; manifests[dataset]
+-- = its latest manifest, kept for datasets that register here later. sync[dataset] is what we
+-- know of that partner's copies, { shadows, dirty, asked, recheck }, where per character key:
+--   shadows: { rev, data, pending, sentAt }, what the partner holds of it
 --   dirty: true while it has changes not yet sent
 --   asked: true once we've asked for a full copy this session
 --   recheck: fingerprint of the full copy a check made us send
-local datasets = {}
-local order = {} -- dataset names in the order they registered
--- partner account id -> { id, name, norm, started, boot, lastDoc, lastCheck, theirs, manifests }
--- for the session's other character. theirs[dataset] = set of its own keys; manifests[dataset]
--- = its latest manifest, kept for datasets that register here later.
 local peers = {}
 local peerIdByNorm = {} -- normalized name -> partner account id, for active sessions
 local lastIntro = {} -- normalized name -> time we last introduced ourselves after a ping
 local deferred = {} -- partner id -> { dataset -> { key -> rev } }: full copies waiting for us to leave an instance
 local flushTimer, rosterTimer
+local nextCall, calls = 0, 0 -- when to whisper the partners' characters again, and how often we have
 local pendingPairs = {} -- normalized name -> { nonce, expires }: our pairing requests waiting for an answer
 -- Names this load of the UI in pings and introductions, so a ping that was sent before the
 -- partner heard from us can be told apart from one sent after the partner reloaded.
@@ -73,6 +77,7 @@ local function InitDB()
 	db = AccountLinkDB
 	db.accountId = db.accountId or Util.RandomString(12)
 	db.partners = db.partners or {} -- partner account id -> { secret, characters = { norm -> name }, paired }
+	db.own = db.own or {} -- norm -> name: characters logged in on this account
 end
 
 -- "First Surname" of the logged-in character, the way other clients see it as a sender.
@@ -99,6 +104,17 @@ local function Mirrored(set, key)
 	end
 end
 
+-- What we know of one partner's copies of a dataset. Every partner has its own: a change has to
+-- reach all of them.
+local function SyncState(peer, set)
+	local state = peer.sync[set.name]
+	if not state then
+		state = { shadows = {}, dirty = {}, asked = {}, recheck = {} }
+		peer.sync[set.name] = state
+	end
+	return state
+end
+
 local function DeferredFor(partnerId, set)
 	deferred[partnerId] = deferred[partnerId] or {}
 	deferred[partnerId][set.name] = deferred[partnerId][set.name] or {}
@@ -121,25 +137,26 @@ local function SendSnapshot(peer, set, key, baseRev)
 	if not data then
 		return
 	end
-	local shadow = { partner = peer.id, rev = baseRev + 1, data = Util.Copy(data), pending = true, sentAt = GetTime() }
-	set.shadows[key] = shadow
-	set.dirty[key] = nil
+	local state = SyncState(peer, set)
+	local shadow = { rev = baseRev + 1, data = Util.Copy(data), pending = true, sentAt = GetTime() }
+	state.shadows[key] = shadow
+	state.dirty[key] = nil
 	local sent = Comms.SendDocument(peer.name, { t = "snap", ds = set.name, key = key, r = shadow.rev, data = data },
 		function()
 			shadow.pending = nil
-			if set.dirty[key] then
+			if state.dirty[key] then
 				FlushSoon()
 			end
 		end)
 	if not sent then
-		set.shadows[key] = nil
+		state.shadows[key] = nil
 	end
 end
 
 local function QueueSnapshot(peer, set, key, baseRev)
 	if IsInInstance() then
 		DeferredFor(peer.id, set)[key] = baseRev
-		set.shadows[key] = nil
+		SyncState(peer, set).shadows[key] = nil
 	else
 		SendSnapshot(peer, set, key, baseRev)
 	end
@@ -165,38 +182,43 @@ local function SendDeferred()
 	end
 end
 
--- Sends what changed since the partner's copy, for every character an addon reported changes
--- on. One change list per character is in flight at a time; later changes wait and go out
--- together.
+-- Sends one partner what changed since its copies, for every character an addon reported
+-- changes on. One change list per character is in flight at a time; later changes wait and go
+-- out together.
+local function FlushTo(peer, set)
+	local store, mirrors = Store(set), set.spec.state.mirrors
+	local state = SyncState(peer, set)
+	for key in pairs(state.dirty) do
+		local shadow = state.shadows[key]
+		local data = store[key]
+		if not data or mirrors[key] then
+			state.dirty[key] = nil
+		elseif shadow and not shadow.pending then
+			state.dirty[key] = nil
+			local changes = Util.Diff(shadow.data, data)
+			if #changes > 0 then
+				local base = shadow.rev
+				shadow.rev = base + 1
+				Util.Apply(shadow.data, Util.Copy(changes)) -- a copy: later changes are applied inside these tables
+				shadow.pending = true
+				shadow.sentAt = GetTime()
+				Comms.SendDocument(peer.name, { t = "delta", ds = set.name, key = key, b = base, r = shadow.rev, c = changes },
+					function()
+						shadow.pending = nil
+						if state.dirty[key] then
+							FlushSoon()
+						end
+					end)
+			end
+		end
+	end
+end
+
 function Flush()
 	flushTimer = nil
 	for _, name in ipairs(order) do
-		local set = datasets[name]
-		local store, mirrors = Store(set), set.spec.state.mirrors
-		for key in pairs(set.dirty) do
-			local shadow = set.shadows[key]
-			local peer = shadow and peers[shadow.partner]
-			local data = store[key]
-			if not data or mirrors[key] then
-				set.dirty[key] = nil
-			elseif peer and not shadow.pending then
-				set.dirty[key] = nil
-				local changes = Util.Diff(shadow.data, data)
-				if #changes > 0 then
-					local base = shadow.rev
-					shadow.rev = base + 1
-					Util.Apply(shadow.data, changes)
-					shadow.pending = true
-					shadow.sentAt = GetTime()
-					Comms.SendDocument(peer.name, { t = "delta", ds = name, key = key, b = base, r = shadow.rev, c = changes },
-						function()
-							shadow.pending = nil
-							if set.dirty[key] then
-								FlushSoon()
-							end
-						end)
-				end
-			end
+		for _, peer in pairs(peers) do
+			FlushTo(peer, datasets[name])
 		end
 	end
 end
@@ -212,13 +234,6 @@ local function EndSession(partnerId)
 	peers[partnerId] = nil
 	peerIdByNorm[peer.norm] = nil
 	Comms.Forget(peer.name)
-	for _, set in pairs(datasets) do
-		for key, shadow in pairs(set.shadows) do
-			if shadow.partner == partnerId then
-				set.shadows[key] = nil
-			end
-		end
-	end
 	deferred[partnerId] = nil
 	Util.Debug("session with " .. peer.name .. " ended")
 end
@@ -264,21 +279,45 @@ local function CheckPeers()
 	end
 end
 
+-- Our characters' names, so the partner's account can find us on any of them next time.
+local function SendNames(peer)
+	local names = {}
+	for _, name in pairs(db.own) do
+		names[#names + 1] = name
+	end
+	Comms.SendDocument(peer.name, { t = "names", names = names })
+end
+
+local function LearnNames(peer, names)
+	local characters = db.partners[peer.id].characters
+	local count = 0
+	for _ in pairs(characters) do
+		count = count + 1
+	end
+	for _, name in ipairs(type(names) == "table" and names or {}) do
+		if type(name) == "string" and #name > 0 and #name <= 60 then
+			local norm = Util.Norm(name)
+			if not characters[norm] and not db.own[norm] and count < MAX_NAMES then
+				characters[norm] = name
+				count = count + 1
+			end
+		end
+	end
+end
+
 local function StartSession(partnerId, name)
 	local old = peers[partnerId]
 	EndSession(partnerId)
-	local peer = { id = partnerId, name = name, norm = Util.Norm(name), started = GetTime(), theirs = {}, manifests = {} }
+	local peer = { id = partnerId, name = name, norm = Util.Norm(name), started = GetTime(), theirs = {}, manifests = {},
+		sync = {} }
 	peers[partnerId] = peer
 	peerIdByNorm[peer.norm] = partnerId
 	deferred[partnerId] = {}
-	for _, set in pairs(datasets) do
-		wipe(set.asked)
-		wipe(set.recheck)
-	end
 	db.partners[partnerId].characters[peer.norm] = name
 	for _, setName in ipairs(order) do
 		SendManifest(peer, datasets[setName])
 	end
+	SendNames(peer)
 	if not old or old.norm ~= peer.norm then
 		Util.Print("linked with " .. name)
 	end
@@ -301,8 +340,38 @@ local function GroupChannel()
 	end
 end
 
--- Announces this account to the group while some partner isn't connected yet. The ping carries
--- only the account id; the partner answers with a whispered introduction.
+-- Whispers a ping to every character we know of partners who aren't connected, whichever of them
+-- they're on. At login, a minute later, then every five minutes: a partner who comes online
+-- pings us, so later rounds only catch what got lost. Those wait while we're in an instance,
+-- where the game lets few messages through.
+local function CallPartners()
+	local now = GetTime()
+	if not ready or now < nextCall or (calls > 0 and IsInInstance()) then
+		return
+	end
+	local text = "P:" .. db.accountId .. ":" .. bootId
+	local called = false
+	for partnerId, partner in pairs(db.partners) do
+		if not peers[partnerId] then
+			for norm, name in pairs(partner.characters) do
+				if not db.own[norm] then
+					called = true
+					Comms.SendCall(name, text, function()
+						return db.partners[partnerId] ~= nil and peers[partnerId] == nil
+					end)
+				end
+			end
+		end
+	end
+	if called then
+		calls = calls + 1
+		nextCall = now + (calls == 1 and PING_INTERVAL - 5 or CALL_INTERVAL - 5) -- the ticker's beat, not just after it
+	end
+end
+
+-- Announces this account to the group while some partner isn't connected yet, for characters the
+-- partner doesn't know the name of. The ping carries only the account id; the partner answers
+-- with a whispered introduction.
 local function Ping()
 	if not ready then
 		return
@@ -380,14 +449,15 @@ function documents.manifest(peer, set, doc)
 		end
 	end
 	peer.theirs[set.name] = theirs
+	local sync = SyncState(peer, set)
 	local have = type(doc.have) == "table" and doc.have or {}
 	for key, data in pairs(store) do
 		if not state.mirrors[key] and not theirs[key] then
 			local held = type(have[key]) == "table" and have[key] or nil
 			local heldRev = held and tonumber(held.r) or 0
 			if held and held.h == Util.ContentHash(data) then
-				set.shadows[key] = { partner = peer.id, rev = heldRev, data = Util.Copy(data) }
-				if set.dirty[key] then
+				sync.shadows[key] = { rev = heldRev, data = Util.Copy(data) }
+				if sync.dirty[key] then
 					FlushSoon()
 				end
 			else
@@ -400,31 +470,31 @@ end
 -- The partner's periodic fingerprints of its copies of our characters. Characters with changes
 -- on the way, or sent recently, are left out: their copies may simply not have caught up yet.
 function documents.check(peer, set, doc)
-	local state = set.spec.state
+	local state, sync = set.spec.state, SyncState(peer, set)
 	local have = type(doc.have) == "table" and doc.have or {}
 	local now = GetTime()
 	local waiting = deferred[peer.id] and deferred[peer.id][set.name] or {}
 	local theirs = peer.theirs[set.name] or {}
 	for key, data in pairs(Store(set)) do
-		local shadow = set.shadows[key]
-		local busy = set.dirty[key] or waiting[key] ~= nil
+		local shadow = sync.shadows[key]
+		local busy = sync.dirty[key] or waiting[key] ~= nil
 			or (shadow and (shadow.pending or now - (shadow.sentAt or 0) < QUIET_BEFORE_CHECK))
 		if not state.mirrors[key] and not theirs[key] and not busy then
 			local held = type(have[key]) == "table" and have[key] or nil
 			local current = Util.ContentHash(data)
 			if held and held.h == current then
-				set.recheck[key] = nil
+				sync.recheck[key] = nil
 				if not shadow then
-					set.shadows[key] = { partner = peer.id, rev = tonumber(held.r) or 0, data = Util.Copy(data) }
+					sync.shadows[key] = { rev = tonumber(held.r) or 0, data = Util.Copy(data) }
 				end
-			elseif set.recheck[key] == current then
+			elseif sync.recheck[key] == current then
 				-- A full copy of exactly this data already went over and still doesn't match:
 				-- something in the packing, not drift. Sending it again wouldn't help.
 				Util.Debug(("%s %s still differs on %s's side after a full copy; not sending it again"):format(set.name,
 					key, peer.name))
 			else
 				Util.Debug(("%s %s differs on %s's side; sending a full copy"):format(set.name, key, peer.name))
-				set.recheck[key] = current
+				sync.recheck[key] = current
 				QueueSnapshot(peer, set, key, held and tonumber(held.r) or (shadow and shadow.rev) or 0)
 			end
 		end
@@ -437,7 +507,7 @@ function documents.snap(peer, set, doc)
 	end
 	Store(set)[doc.key] = doc.data
 	set.spec.state.mirrors[doc.key] = { partner = peer.id, rev = tonumber(doc.r) or 0, updated = time() }
-	set.asked[doc.key] = nil
+	SyncState(peer, set).asked[doc.key] = nil
 	Mirrored(set, doc.key)
 end
 
@@ -449,8 +519,9 @@ function documents.delta(peer, set, doc)
 	local data = Store(set)[doc.key]
 	if not (mirror and data and mirror.partner == peer.id and mirror.rev == doc.b) then
 		-- Our copy is out of step (or was deleted): ask once for a full one.
-		if not set.asked[doc.key] then
-			set.asked[doc.key] = true
+		local asked = SyncState(peer, set).asked
+		if not asked[doc.key] then
+			asked[doc.key] = true
 			Util.Debug(("copy of %s %s is out of step; asking for a full one"):format(set.name, doc.key))
 			Comms.SendDocument(peer.name, { t = "need", ds = set.name, keys = { doc.key } })
 		end
@@ -466,7 +537,7 @@ function documents.need(peer, set, doc)
 	local store, mirrors = Store(set), set.spec.state.mirrors
 	for _, key in ipairs(type(doc.keys) == "table" and doc.keys or {}) do
 		if type(key) == "string" and not mirrors[key] and store[key] then
-			local shadow = set.shadows[key]
+			local shadow = SyncState(peer, set).shadows[key]
 			QueueSnapshot(peer, set, key, shadow and shadow.rev or 0)
 		end
 	end
@@ -476,6 +547,10 @@ end
 -- kept, so the dataset can answer it if its addon registers later in the session.
 function Link.OnDocument(sender, doc)
 	local peer = peers[peerIdByNorm[Util.Norm(sender)] or ""]
+	if peer and doc.t == "names" then
+		LearnNames(peer, doc.names)
+		return
+	end
 	local handler = peer and type(doc.t) == "string" and documents[doc.t]
 	if not handler or type(doc.ds) ~= "string" then
 		return
@@ -750,7 +825,7 @@ function AccountLink.Register(name, spec)
 		state.owned[current] = true
 		state.mirrors[current] = nil
 	end
-	local set = { name = name, spec = spec, shadows = {}, dirty = {}, asked = {}, recheck = {} }
+	local set = { name = name, spec = spec }
 	datasets[name] = set
 	order[#order + 1] = name
 	-- Sessions already running learn about it now.
@@ -765,7 +840,9 @@ end
 function AccountLink.Changed(name, key)
 	local set = datasets[name]
 	if set and type(key) == "string" and not set.spec.state.mirrors[key] then
-		set.dirty[key] = true
+		for _, peer in pairs(peers) do
+			SyncState(peer, set).dirty[key] = true
+		end
 		FlushSoon()
 	end
 end
@@ -901,7 +978,7 @@ function AccountLink.PrintStatus()
 		table.sort(names)
 		local peer = peers[partnerId]
 		Util.Print(("paired with %s; %s"):format(table.concat(names, ", "),
-			peer and ("linked with " .. peer.name) or "not connected (it connects while you're grouped)"))
+			peer and ("linked with " .. peer.name) or "not connected (it connects when one of its characters is online)"))
 	end
 	local lines = {}
 	for _, name in ipairs(order) do
@@ -925,7 +1002,7 @@ end
 local function Help()
 	Util.Print("/alink - status")
 	Util.Print("/alink pair - pair with every account in your party you aren't paired with yet")
-	Util.Print("/alink pair <name> - pair with that character's account (both online, grouped)")
+	Util.Print("/alink pair <name> - pair with that character's account (full name unless you're grouped)")
 	Util.Print("/alink resync - ask your other accounts to send fresh copies of everything")
 	Util.Print("/alink unpair - stop sharing with all your other accounts")
 	Util.Print("/alink debug - show or hide details of what's sent")
@@ -974,8 +1051,14 @@ events:SetScript("OnEvent", function(_, event, ...)
 	elseif event == "PLAYER_LOGIN" then
 		C_ChatInfo.RegisterAddonMessagePrefix(Util.PREFIX)
 		ready = true
-		C_Timer.After(3, Ping)
-		C_Timer.NewTicker(PING_INTERVAL, Ping)
+		local name = MyName()
+		db.own[Util.Norm(name)] = name
+		local function Look()
+			Ping()
+			CallPartners()
+		end
+		C_Timer.After(3, Look)
+		C_Timer.NewTicker(PING_INTERVAL, Look)
 		C_Timer.NewTicker(CHECK_TICK, CheckPeers)
 	elseif event == "GROUP_ROSTER_UPDATE" then
 		if ready and not rosterTimer then

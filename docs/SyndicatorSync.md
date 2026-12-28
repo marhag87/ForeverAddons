@@ -1,5 +1,5 @@
 # SyndicatorSync
-Mirrors Syndicator's characters between two paired accounts while their characters are grouped, so each account's tooltips, search and bank view see the other's bags, bank, mail and gold live. Since 1.1.0 (2026-11-28) the pairing, sessions and messages live in AccountLink (see `docs/AccountLink.md`); this addon is the Syndicator side.
+Mirrors Syndicator's characters between two paired accounts while both are online, so each account's tooltips, search and bank view see the other's bags, bank, mail and gold live. Since 1.1.0 (2026-11-28) the pairing, sessions and messages live in AccountLink (see `docs/AccountLink.md`); this addon is the Syndicator side.
 
 ## Files
 - `SyndicatorSync.lua`: the whole addon. `LooksLikeCharacter`, `NotifySyndicator`, `OnSyndicatorChange`, `OnReady` (registers the dataset), slash command.

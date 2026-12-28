@@ -56,6 +56,7 @@ local net = { drop = 0, minLatency = 0.05, maxLatency = 0.4, sent = 0, dropped =
 local inflight = {}
 local clients = {} -- name -> client
 local group = {} -- list of client names in the one group
+local whispers = 0 -- addon whispers sent, to anyone, online or not
 
 ---------------------------------------------------------------------------------------------
 -- The game's encoding tools, as plain Lua literals
@@ -252,6 +253,7 @@ function Client:Load()
         assert(#text <= 255, "addon message over 255 characters: " .. #text)
         local to = {}
         if channel == "WHISPER" then
+          whispers = whispers + 1
           local other = clients[target] or nil
           for _, c in pairs(clients) do
             if Norm(c.name) == Norm(target) then other = c end
@@ -628,6 +630,28 @@ if HAS_LINK then
     end
   end
   Check("each account holds the other four's characters", #missing == 0, table.concat(missing, ", "))
+
+  -- Changes go to every linked account as they happen, not only to the one that synced last.
+  local function Behind(owner)
+    local behind = {}
+    for i = 1, 5 do
+      if five[i] ~= owner and not Equal(five[i]:Data()[owner.key], owner:Own()) then
+        behind[#behind + 1] = names[i]
+      end
+    end
+    return table.concat(behind, ", ")
+  end
+  five[1]:Own().money = 798642
+  five[1]:Trigger("CurrencyCacheUpdate", five[1].key)
+  Advance(10)
+  Check("a change reaches all four other accounts", Behind(five[1]) == "", "not " .. Behind(five[1]))
+  five[1]:Own().money = 1
+  five[1]:Trigger("CurrencyCacheUpdate", five[1].key)
+  five[4]:Own().money = 2
+  five[4]:Trigger("CurrencyCacheUpdate", five[4].key)
+  Advance(10)
+  Check("and so do changes on two accounts at once", Behind(five[1]) == "" and Behind(five[4]) == "",
+    Behind(five[1]) .. " / " .. Behind(five[4]))
   five[3].log = {}
   five[3]:Slash("ACCOUNTLINK", "")
   local status = table.concat(five[3].log, "\n")
@@ -637,6 +661,125 @@ if HAS_LINK then
   five[1]:Slash("ACCOUNTLINK", "pair")
   Check("pairing again finds nobody new", table.concat(five[1].log, "\n"):find("already paired with everyone", 1, true),
     table.concat(five[1].log, "\n"))
+end
+
+-- 10. AccountLink only: accounts that aren't grouped find each other by whisper.
+if HAS_LINK then
+  local function Logout(client)
+    client:Fire("PLAYER_LOGOUT")
+    client:Save()
+    client.online = false
+  end
+  -- Another character on the same account: the same saved variables, a new name.
+  local function Alt(client, name, seed)
+    local alt = NewClient(name, seed, nil)
+    local fresh = alt.saved.SYNDICATOR_DATA.Characters[alt.key]
+    alt.saved = client.saved
+    alt.saved.SYNDICATOR_DATA.Characters[alt.key] = fresh
+    return alt
+  end
+  local function Status(client)
+    client.log = {}
+    client:Slash("ACCOUNTLINK", "")
+    return table.concat(client.log, "\n")
+  end
+  for _, c in pairs(clients) do if c.online then Logout(c) end end
+  group = {}
+
+  -- Five accounts log in at once, none of them grouped, on a lossy network.
+  local five = {}
+  for _, name in ipairs({ "Echo Five", "Foxtrot Six", "Golf Seven", "Hotel Eight", "India Nine" }) do
+    five[#five + 1] = clients[name]
+    clients[name]:Load()
+  end
+  net.drop = 0.05
+  Advance(90)
+  net.drop = 0
+  local unlinked, repeated = {}, {}
+  for _, c in ipairs(five) do
+    for _, other in ipairs(five) do
+      if other ~= c then
+        local said = 0
+        for _, line in ipairs(c.log) do
+          if line:find("linked with " .. other.name, 1, true) then said = said + 1 end
+        end
+        if said > 1 then repeated[#repeated + 1] = c.name .. "/" .. other.name end
+      end
+    end
+    local links = select(2, Status(c):gsub("linked with", ""))
+    if links ~= 4 then unlinked[#unlinked + 1] = c.name .. " " .. links end
+  end
+  Check("five accounts log in ungrouped and all link", #unlinked == 0, table.concat(unlinked, ", "))
+  Check("each link is told once", #repeated == 0, table.concat(repeated, ", "))
+  five[2]:Own().money = 555
+  five[2]:Trigger("CurrencyCacheUpdate", five[2].key)
+  Advance(10)
+  local behind = {}
+  for _, c in ipairs(five) do
+    if c:Data()[five[2].key].money ~= 555 then behind[#behind + 1] = c.name end
+  end
+  Check("and one's money updates on the other four", #behind == 0, table.concat(behind, ", "))
+  for _, c in ipairs(five) do Logout(c) end
+
+  A:Load()
+  Advance(20)
+  Check("alone, A is linked with nobody", Status(A):find("not connected", 1, true), Status(A))
+  B:Load()
+  Advance(20)
+  Check("B logs in ungrouped and links with A", Status(A):find("linked with Beta Two", 1, true)
+    and Status(B):find("linked with Alpha One", 1, true), Status(A) .. "\n" .. Status(B))
+  B:Own().money = 798642
+  B:Trigger("CurrencyCacheUpdate", B.key)
+  Advance(10)
+  Check("and B's money updates on A", A:Data()[B.key].money == 798642, A:Data()[B.key].money)
+
+  -- B's account logs in on a character A has never met.
+  Logout(B)
+  local B2 = Alt(B, "Beta Other", 12)
+  B2:Load()
+  Advance(20)
+  Check("a new character of B's links with A", Status(A):find("linked with Beta Other", 1, true), Status(A))
+  Check("and A gets it", Equal(A:Data()[B2.key], B2:Own()))
+
+  -- A learned B's whole list of characters, also the ones it met on another of its own.
+  Logout(A)
+  Logout(B2)
+  A.saved.AccountLinkDB.partners.acctB.characters = { ["beta two"] = "Beta Two" }
+  A:Load()
+  B:Load()
+  Advance(20)
+  local known = A.env.AccountLinkDB.partners.acctB.characters
+  Check("a link passes on the names of the account's other characters", known["beta other"] == "Beta Other")
+
+  -- The first pings all get lost: a later round finds them.
+  Logout(A)
+  Logout(B)
+  net.drop = 1
+  A:Load()
+  B:Load()
+  Advance(20)
+  net.drop = 0
+  Check("with every ping lost, they aren't linked", Status(A):find("not connected", 1, true))
+  Advance(60)
+  Check("the next round links them", Status(A):find("linked with Beta Two", 1, true), Status(A))
+
+  -- Nobody else online: the rounds stay few.
+  Logout(B)
+  Logout(A)
+  A:Load()
+  whispers = 0
+  Advance(3600)
+  Check("an hour alone costs few whispers", whispers > 0 and whispers <= 14 * 2, whispers)
+
+  -- Unpaired accounts never answer.
+  Logout(A)
+  local X = NewClient("Zulu Ten", 13, { accountId = "acctX", partners = { acctA = { secret = "wrong",
+    characters = { ["alpha one"] = "Alpha One" }, paired = 1 } }, mirrors = {}, owned = {} })
+  A:Load()
+  X:Load()
+  Advance(20)
+  Check("an account that isn't a partner gets no answer", not Status(X):find("linked with", 1, true)
+    and A:Data()[X.key] == nil)
 end
 
 print(("network: %d messages, %d dropped"):format(net.sent, net.dropped))

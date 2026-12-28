@@ -10,7 +10,7 @@
 -- talent. A line stays after its cooldown ends and shows "Ready".
 --
 -- Records live in account-wide saved variables, so every character on the account shows. With
--- AccountLink they're also shared with your other account while you're grouped.
+-- AccountLink they're also shared with your other accounts while they're online.
 --
 -- A minimap button flashes while something is ready that you haven't looked at yet. A click
 -- shows the list and counts everything ready as seen.

@@ -56,10 +56,10 @@ local function StopTimer(record)
 end
 
 ---------------------------------------------------------------------------------------------
--- Sending: two queues (control first), paced like ChatThrottleLib, retrying when the game
+-- Sending: three queues (control first, calls last), paced like ChatThrottleLib, retrying when the game
 -- holds messages back or chat lockdown blocks them.
 
-local queues = { control = {}, data = {} }
+local queues = { control = {}, data = {}, calls = {} }
 local retryAt = 0
 local allowance, allowanceTime = BURST, 0
 local recentWhispers = {} -- target -> time of the last whisper, to spot "no player named" errors
@@ -92,7 +92,10 @@ pump:SetScript("OnUpdate", function(self)
 	allowance = math.min(BURST, allowance + (now - allowanceTime) * RATE)
 	allowanceTime = now
 	while true do
-		local queue = queues.control[1] and queues.control or queues.data
+		while queues.calls[1] and not queues.calls[1].wanted() do
+			table.remove(queues.calls, 1)
+		end
+		local queue = queues.control[1] and queues.control or queues.data[1] and queues.data or queues.calls
 		local item = queue[1]
 		if not item then
 			break
@@ -138,8 +141,15 @@ function Comms.SendControl(channel, target, text)
 	Enqueue("control", channel, target, text)
 end
 
+-- A whispered ping to a character that may well be offline. It goes out once nothing else waits,
+-- and only if wanted() still says so by then.
+function Comms.SendCall(target, text, wanted)
+	table.insert(queues.calls, { channel = "WHISPER", target = target, text = text, wanted = wanted })
+	pump:Show()
+end
+
 function Comms.QueueLength()
-	return #queues.control + #queues.data
+	return #queues.control + #queues.data + #queues.calls
 end
 
 ---------------------------------------------------------------------------------------------
