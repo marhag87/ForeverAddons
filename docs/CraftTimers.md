@@ -26,7 +26,7 @@ Profession cooldowns for every character on both accounts, behind a minimap butt
 
 ## Interface
 - `/ct` or `/crafttimers`: pins or closes the list (like a click). `/ct minimap` hides or shows the button, `/ct reset` clears this character's lines, `/ct glow <x> <y> [size]` moves or resizes the flash (`db.glow`, applied by `PlaceGlow`; defaults `GLOW_X`, `GLOW_Y`, `GLOW_SIZE`) and shows it for 10 s (`previewUntil`), `/ct glow` alone previews, `/ct glow reset` drops the setting, `/ct debug` prints the API it found, the open profession's recipes with a cooldown (raw readings and charges), Dedicated Study and the Salt Shaker raw cooldowns, and this character's lines; recipe lines with their learned length and their first recipe's raw spell cooldown (what a craft with the window closed goes by).
-- `CraftTimersDB` (account): `characters`, `acks`, `minimap = {angle, hide}`, `glow`, `listPos` (where a pinned list was left), `link` (AccountLink's `owned`/`mirrors`).
+- `CraftTimersDB` (account): `characters`, `acks`, `minimap = {angle, hide}`, `glow`, `listPos` (where a pinned list was left), `link` (AccountLink's `owned`/`mirrors`/`stamps`).
 - AccountLink (`OptionalDeps`): `Register("crafttimers", {state = db.link, Store = db.characters, CurrentKey = meKey, Valid = has cds, OnMirrored = Refresh})`. Without it, characters on the same account still show (the saved variables are account-wide).
 
 ## Decisions (keep)

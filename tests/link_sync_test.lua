@@ -782,5 +782,204 @@ if HAS_LINK then
     and A:Data()[X.key] == nil)
 end
 
+-- 11. AccountLink only: an account that was offline gets what it missed from whoever holds it,
+-- with the owner logged off again.
+if HAS_LINK then
+  local function Logout(client)
+    client:Fire("PLAYER_LOGOUT")
+    client:Save()
+    client.online = false
+  end
+  local function SetMoney(client, amount)
+    client:Own().money = amount
+    client:Trigger("CurrencyCacheUpdate", client.key)
+  end
+  local function Money(client, owner)
+    local data = client:Data()[owner.key]
+    return data and data.money
+  end
+  -- How many copies this client has passed on for others since its log was last emptied.
+  local function PassedOn(client)
+    local count = 0
+    for _, line in ipairs(client.log) do
+      if line:find("passing on", 1, true) then count = count + 1 end
+    end
+    return count
+  end
+  for _, c in pairs(clients) do if c.online then Logout(c) end end
+  group = {}
+  local one, two, three, four = clients["Echo Five"], clients["Foxtrot Six"], clients["Golf Seven"], clients["Hotel Eight"]
+  for _, c in ipairs({ one, two, three, four }) do c.saved.AccountLinkDB.debug = true end
+
+  one:Load()
+  two:Load()
+  Advance(20)
+  SetMoney(one, 1111)
+  Advance(10)
+  SetMoney(one, 2222)
+  one:Own().bags[1][2] = { itemID = 777, itemCount = 3 }
+  one:Trigger("BagCacheUpdate", one.key)
+  local expect = Copy(one:Own())
+  Advance(10)
+  Logout(one)
+  three:Load()
+  Advance(40)
+  Check("account 3 gets from account 2 what account 1 changed before logging off",
+    Equal(three:Data()[one.key], expect), Money(three, one))
+  Check("still recorded as account 1's character", Mirror(three, one.key).partner == one.saved.AccountLinkDB.accountId)
+  Check("account 2's own character arrives as before", Equal(three:Data()[two.key], two:Own()))
+  local ok, bad = OnlyMailEvents(three, one.key)
+  Check("Syndicator hears only MailCacheUpdate for it", ok and #three.triggered > 0, bad)
+
+  -- Again with nothing new: nothing is sent twice.
+  two.log = {}
+  three:Reload()
+  Advance(40)
+  Check("nothing is passed on when nothing is newer", PassedOn(two) == 0 and PassedOn(three) == 0)
+
+  -- The owner comes back: its changes reach the passed-on copy as change lists.
+  two.log = {}
+  one:Load()
+  Advance(40)
+  local rev = Mirror(three, one.key).rev
+  SetMoney(one, 3333)
+  Advance(10)
+  Check("the owner's changes carry on from a passed-on copy", Money(three, one) == 3333
+    and Mirror(three, one.key).rev == rev + 1, Money(three, one))
+  Check("with the owner online, nobody passes its characters on", PassedOn(two) == 0 and PassedOn(three) == 0)
+
+  -- Two accounts hold it, the older one mustn't win, and only one of them sends it.
+  Logout(three)
+  SetMoney(one, 4444)
+  Advance(10)
+  Logout(two)
+  SetMoney(one, 5555) -- nobody hears of this one
+  Advance(5)
+  four:Load()
+  Advance(20)
+  Logout(one)
+  two:Load() -- holds 4444, four holds 5555
+  Advance(40)
+  Check("the account that was online last updates the other", Money(two, one) == 5555 and Money(four, one) == 5555,
+    tostring(Money(two, one)) .. " / " .. tostring(Money(four, one)))
+  two.log, four.log = {}, {}
+  three:Load() -- holds 3333, the other two 5555
+  Advance(40)
+  Check("a third one catches up too", Money(three, one) == 5555, Money(three, one))
+  Check("from one of the two, not both", PassedOn(two) + PassedOn(four) == 1, PassedOn(two) + PassedOn(four))
+
+  -- A change made with nobody online, by an account that then meets only one other.
+  for _, c in ipairs({ two, three, four }) do Logout(c) end
+  one:Load()
+  Advance(5)
+  SetMoney(one, 6666)
+  Advance(5)
+  one:Reload()
+  Advance(5)
+  two:Load()
+  Advance(20)
+  Logout(one)
+  two.inInstance = true
+  three:Load()
+  Advance(40)
+  Check("in an instance, account 2 holds it back", Money(three, one) == 5555, Money(three, one))
+  two.inInstance = false
+  two:Fire("PLAYER_ENTERING_WORLD", false, false)
+  Advance(20)
+  Check("outside, it passes it on", Money(three, one) == 6666, Money(three, one))
+
+  -- Missed while both were online: the owner left before its change reached account 3.
+  one:Load()
+  Advance(30)
+  SetMoney(one, 7777)
+  local send = three.Fire
+  three.Fire = function(self, event, ...)
+    if event ~= "CHAT_MSG_ADDON" then send(self, event, ...) end
+  end
+  Advance(8)
+  three.Fire = nil
+  Logout(one)
+  Check("a change can miss an account that's online", Money(two, one) == 7777 and Money(three, one) == 6666,
+    tostring(Money(two, one)) .. " / " .. tostring(Money(three, one)))
+  Advance(1300)
+  Check("the regular check makes up for it", Money(three, one) == 7777, Money(three, one))
+
+  -- The owner's game crashes and loses a change the others already have: its data still wins, and
+  -- the lost change isn't passed around as the newer one.
+  one:Load()
+  Advance(30)
+  local before = Copy(one.saved)
+  SetMoney(one, 8888)
+  Advance(10)
+  Check("two and three hold the change that gets lost", Money(two, one) == 8888 and Money(three, one) == 8888)
+  Logout(three)
+  one.online = false
+  one.saved = before
+  local alt = NewClient("Echo Other", 14, nil) -- another character on that account
+  before.SYNDICATOR_DATA.Characters[alt.key] = alt.saved.SYNDICATOR_DATA.Characters[alt.key]
+  alt.saved = before
+  alt:Load()
+  Advance(30)
+  Check("after a crash the owner's data replaces the lost change", Money(two, one) == Money(alt, one)
+    and Money(alt, one) ~= 8888, Money(two, one))
+  Logout(alt)
+  three:Load()
+  Advance(40)
+  Check("and account 3 gets that too", Money(three, one) == Money(two, one) and Money(three, one) ~= 8888,
+    tostring(Money(two, one)) .. " / " .. tostring(Money(three, one)))
+
+  -- Everyone online: account 3 is behind when it logs in, and the owner itself brings it up to date.
+  Logout(three)
+  one:Load()
+  Advance(30)
+  SetMoney(one, 9001)
+  Advance(10)
+  two.log = {}
+  three:Load()
+  Advance(40)
+  Check("an owner that's online updates account 3 itself", Money(three, one) == 9001 and PassedOn(two) == 0,
+    PassedOn(two))
+  -- The same with the owner in an instance, where it holds full copies back.
+  Logout(three)
+  SetMoney(one, 9002)
+  Advance(10)
+  one.inInstance = true
+  three:Load()
+  Advance(40)
+  Check("also when it has to leave an instance first", Money(three, one) == 9001 and PassedOn(two) == 0)
+  one.inInstance = false
+  one:Fire("PLAYER_ENTERING_WORLD", false, false)
+  Advance(20)
+  Check("and then it does", Money(three, one) == 9002, Money(three, one))
+
+  -- Copies from before versions existed get theirs when the owner is next online, changed or not.
+  Logout(three)
+  SetMoney(one, 9003)
+  Advance(10)
+  for _, c in ipairs({ one, two }) do Logout(c) end
+  one.saved.SyndicatorSyncDB.stamps = nil
+  for _, c in ipairs({ two, three }) do
+    for _, mirror in pairs(c.saved.SyndicatorSyncDB.mirrors) do mirror.v = nil end
+  end
+  one:Load()
+  two:Load()
+  Advance(30)
+  Logout(one)
+  three:Load()
+  Advance(40)
+  Check("copies from an older version are passed on once the owner has been online", Money(three, one) == 9003,
+    Money(three, one))
+
+  -- An account that isn't paired with the owner gets nothing of it.
+  local oneId = one.saved.AccountLinkDB.accountId
+  Logout(three)
+  three.saved.AccountLinkDB.partners[oneId] = nil
+  three.saved.SyndicatorSyncDB.mirrors[one.key] = nil
+  three.saved.SYNDICATOR_DATA.Characters[one.key] = nil
+  three:Load()
+  Advance(40)
+  Check("an account not paired with the owner isn't given its characters", three:Data()[one.key] == nil)
+end
+
 print(("network: %d messages, %d dropped"):format(net.sent, net.dropped))
 print(failed and "FAILED" or "ok")

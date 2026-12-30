@@ -5,21 +5,28 @@
 -- Two accounts pair once: a popup on the other client confirms, and both keep a shared secret.
 -- While both are online, grouped or not, they prove the secret to each other and hold a session.
 -- They find each other by whisper: each account knows the names of the others' characters and
--- pings them at login. A ping to the group covers characters the others haven't heard of. Every two accounts that share data pair with each other (five accounts: ten pairs);
--- /alink pair with no name asks everyone in the party not paired yet.
+-- pings them at login. A ping to the group covers characters the others haven't heard of. Every
+-- two accounts that share data pair with each other (five accounts: ten pairs); /alink pair with
+-- no name asks everyone in the party not paired yet.
 --
 -- Addons register datasets: tables keyed by character. This account's characters are its own;
--- the partner's arrive as copies ("mirrors"). Each account sends only its own characters. At the
--- start of a session each side tells the other, per dataset, which of its characters it holds,
--- with a fingerprint of each. The owner sends full copies where those differ, and after that only
--- small change lists as the addon reports changes. Full copies wait while the sender is in an
--- instance, where the game only lets about one message a second through.
+-- the partner's arrive as copies ("mirrors"). At the start of a session each side tells the other,
+-- per dataset, which of its characters it holds, with a fingerprint of each. The owner sends full
+-- copies where those differ, and after that only small change lists as the addon reports changes.
+-- Full copies wait while the sender is in an instance, where the game only lets about one message
+-- a second through.
+--
+-- An account that was offline when a character changed can also get the copy from someone other
+-- than its owner: the owner stamps its characters with a version, partners tell each other which
+-- versions they hold of other accounts' characters, and whoever is behind asks for the newer copy,
+-- unless the owner itself is connected.
 --
 -- API (global AccountLink):
 --   AccountLink.Register(name, spec) once the addon's data is ready. spec:
 --     state       a table in the addon's saved variables; AccountLink keeps state.owned
---                 (characters logged in on this account) and state.mirrors (copies received,
---                 key -> { partner, rev, updated }) in it.
+--                 (characters logged in on this account), state.mirrors (copies received,
+--                 key -> { partner, rev, v, updated }) and state.stamps (versions of our own
+--                 characters, key -> { v, touched }) in it.
 --     Store()     returns the table of character key -> data, own characters and copies alike.
 --                 Copies are written into it.
 --     CurrentKey() returns the logged-in character's key.
@@ -48,16 +55,20 @@ local PAIR_TIMEOUT = 60 -- seconds a pairing request stays open
 local CHECK_INTERVAL = 600 -- seconds between fingerprint checks of the copies we hold
 local CHECK_TICK = 30 -- seconds between looking whether a check is due and things are quiet
 local QUIET_BEFORE_CHECK = 30 -- seconds without traffic before a check, so copies aren't mid-update
+local RELAY_WAIT = 10 -- seconds to wait for the owner and for more offers before asking for a copy
+local RELAY_RETRY = 300 -- seconds before asking again for a copy that didn't come
 
 local db -- AccountLinkDB
 local ready = false
 local datasets = {} -- name -> { name, spec }
 local order = {} -- dataset names in the order they registered
--- partner account id -> { id, name, norm, started, boot, lastDoc, lastCheck, theirs, manifests, sync }
--- for the session's other character. theirs[dataset] = set of its own keys; manifests[dataset]
--- = its latest manifest, kept for datasets that register here later. sync[dataset] is what we
--- know of that partner's copies, { shadows, dirty, asked, recheck }, where per character key:
---   shadows: { rev, data, pending, sentAt }, what the partner holds of it
+-- partner account id -> { id, name, norm, started, boot, lastDoc, lastCheck, theirs, manifests, offers,
+-- sync } for the session's other character. theirs[dataset] = set of its own keys;
+-- manifests[dataset] = its latest manifest, kept for datasets that register here later;
+-- offers[dataset] = owner id -> { key -> version }, its copies of other accounts' characters.
+-- sync[dataset] is what we know of that partner's copies, { shadows, dirty, asked, recheck },
+-- where per character key:
+--   shadows: { rev, v, data, pending, sentAt }, what the partner holds of it
 --   dirty: true while it has changes not yet sent
 --   asked: true once we've asked for a full copy this session
 --   recheck: fingerprint of the full copy a check made us send
@@ -65,7 +76,8 @@ local peers = {}
 local peerIdByNorm = {} -- normalized name -> partner account id, for active sessions
 local lastIntro = {} -- normalized name -> time we last introduced ourselves after a ping
 local deferred = {} -- partner id -> { dataset -> { key -> rev } }: full copies waiting for us to leave an instance
-local flushTimer, rosterTimer
+local fetching = {} -- dataset -> { key -> { v, till } }: copies of a third account's characters we've asked for
+local flushTimer, rosterTimer, fetchTimer
 local nextCall, calls = 0, 0 -- when to whisper the partners' characters again, and how often we have
 local pendingPairs = {} -- normalized name -> { nonce, expires }: our pairing requests waiting for an answer
 -- Names this load of the UI in pings and introductions, so a ping that was sent before the
@@ -115,6 +127,58 @@ local function SyncState(peer, set)
 	return state
 end
 
+-- Versions of our own characters. Only the owner hands them out, so of two copies the one with the
+-- higher version is newer, whoever holds them. A change makes the next version the moment it's
+-- first sent, so partners who get the same data get the same version.
+local function Stamp(set, key)
+	local stamps = set.spec.state.stamps
+	local stamp = stamps[key]
+	if not stamp then
+		stamp = { touched = true }
+		stamps[key] = stamp
+	end
+	return stamp
+end
+
+local function VersionOf(set, key)
+	local stamp = Stamp(set, key)
+	if stamp.touched then
+		stamp.v = math.max((stamp.v or 0) + 1, time())
+		stamp.touched = nil
+	end
+	return stamp.v
+end
+
+-- Compares a partner's fingerprint of one of our characters with what we have. Returns whether
+-- its copy matches. versions collects the ones that match but carry another version.
+local function Matches(set, key, data, held, versions)
+	local stamp = Stamp(set, key)
+	local heldVersion = held and tonumber(held.v) or 0
+	local sameVersion = heldVersion > 0 and heldVersion == stamp.v
+	if heldVersion > (stamp.v or 0) then
+		-- We lost what we last saved (a crash, say): start above the versions others have seen.
+		stamp.v, stamp.touched = heldVersion, true
+	end
+	if not held or held.h ~= Util.ContentHash(data) then
+		if sameVersion then
+			stamp.touched = true -- it changed without the addon telling us
+		end
+		return false
+	end
+	if sameVersion then
+		stamp.touched = nil
+	else
+		versions[key] = VersionOf(set, key)
+	end
+	return true
+end
+
+local function SendVersions(peer, set, versions)
+	if next(versions) then
+		Comms.SendDocument(peer.name, { t = "same", ds = set.name, v = versions })
+	end
+end
+
 local function DeferredFor(partnerId, set)
 	deferred[partnerId] = deferred[partnerId] or {}
 	deferred[partnerId][set.name] = deferred[partnerId][set.name] or {}
@@ -138,10 +202,11 @@ local function SendSnapshot(peer, set, key, baseRev)
 		return
 	end
 	local state = SyncState(peer, set)
-	local shadow = { rev = baseRev + 1, data = Util.Copy(data), pending = true, sentAt = GetTime() }
+	local shadow = { rev = baseRev + 1, v = VersionOf(set, key), data = Util.Copy(data), pending = true, sentAt = GetTime() }
 	state.shadows[key] = shadow
 	state.dirty[key] = nil
-	local sent = Comms.SendDocument(peer.name, { t = "snap", ds = set.name, key = key, r = shadow.rev, data = data },
+	local sent = Comms.SendDocument(peer.name,
+		{ t = "snap", ds = set.name, key = key, r = shadow.rev, v = shadow.v, data = data },
 		function()
 			shadow.pending = nil
 			if state.dirty[key] then
@@ -162,6 +227,16 @@ local function QueueSnapshot(peer, set, key, baseRev)
 	end
 end
 
+-- Passes our copy of a third account's character on to a partner that asked for it.
+local function SendRelay(peer, set, key)
+	local data, mirror = Store(set)[key], set.spec.state.mirrors[key]
+	if data and mirror and mirror.partner ~= peer.id then
+		Util.Debug(("passing on %s %s to %s"):format(set.name, key, peer.name))
+		Comms.SendDocument(peer.name, { t = "relay", ds = set.name, key = key, o = mirror.partner, v = mirror.v or 0,
+			u = mirror.updated, data = data })
+	end
+end
+
 local function SendDeferred()
 	if IsInInstance() then
 		return
@@ -173,7 +248,11 @@ local function SendDeferred()
 				local set = datasets[name]
 				if set then
 					for key, rev in pairs(keys) do
-						SendSnapshot(peer, set, key, rev)
+						if set.spec.state.mirrors[key] then
+							SendRelay(peer, set, key)
+						else
+							SendSnapshot(peer, set, key, rev)
+						end
 					end
 				end
 			end
@@ -199,16 +278,23 @@ local function FlushTo(peer, set)
 			if #changes > 0 then
 				local base = shadow.rev
 				shadow.rev = base + 1
+				shadow.v = VersionOf(set, key)
 				Util.Apply(shadow.data, Util.Copy(changes)) -- a copy: later changes are applied inside these tables
 				shadow.pending = true
 				shadow.sentAt = GetTime()
-				Comms.SendDocument(peer.name, { t = "delta", ds = set.name, key = key, b = base, r = shadow.rev, c = changes },
+				Comms.SendDocument(peer.name, { t = "delta", ds = set.name, key = key, b = base, r = shadow.rev,
+					v = shadow.v, c = changes },
 					function()
 						shadow.pending = nil
 						if state.dirty[key] then
 							FlushSoon()
 						end
 					end)
+			else
+				local stamp = Stamp(set, key)
+				if shadow.v == stamp.v then
+					stamp.touched = nil -- nothing changed after all
+				end
 			end
 		end
 	end
@@ -245,7 +331,7 @@ local function HeldFingerprints(peer, set)
 	for key, mirror in pairs(set.spec.state.mirrors) do
 		local data = store[key]
 		if mirror.partner == peer.id and data then
-			have[key] = { h = Util.ContentHash(data), r = mirror.rev or 0 }
+			have[key] = { h = Util.ContentHash(data), r = mirror.rev or 0, v = mirror.v }
 		end
 	end
 	return have
@@ -263,8 +349,83 @@ local function SendManifest(peer, set, fresh)
 		own = own })
 end
 
+-- Tells the partner which versions we hold of other accounts' characters, so it can ask for those
+-- it's behind on. We offer them even while we're linked with their owner: when the owner has just
+-- logged off, we may not have noticed yet.
+local function SendOffer(peer, set)
+	local by
+	local store = Store(set)
+	for key, mirror in pairs(set.spec.state.mirrors) do
+		local owner = mirror.partner
+		if owner and owner ~= peer.id and db.partners[owner] and store[key] then
+			by = by or {}
+			by[owner] = by[owner] or {}
+			by[owner][key] = mirror.v or 0
+		end
+	end
+	if by then
+		Comms.SendDocument(peer.name, { t = "offer", ds = set.name, by = by })
+	end
+end
+
+-- Whether a partner's copy of a third account's character is worth having: only from an account
+-- we're paired with too, not while that account is connected (it sends its own), only over an
+-- older copy of the same account's, and never over data that isn't a copy.
+local function Wants(set, owner, key, version)
+	local state = set.spec.state
+	if type(key) ~= "string" or type(version) ~= "number" or not db.partners[owner] or peers[owner]
+		or state.owned[key] or key == set.spec.CurrentKey() then
+		return false
+	end
+	local mirror = state.mirrors[key]
+	if mirror then
+		return mirror.partner == owner and version > (mirror.v or 0)
+	end
+	return Store(set)[key] == nil
+end
+
+-- Asks for the copies our partners hold newer versions of, each from one partner with the newest.
+local function FetchOffered()
+	fetchTimer = nil
+	local now = GetTime()
+	for _, name in ipairs(order) do
+		local set = datasets[name]
+		local best = {} -- key -> { v, peer }
+		for _, peer in pairs(peers) do
+			for owner, keys in pairs(peer.offers[name] or {}) do
+				for key, version in pairs(type(keys) == "table" and keys or {}) do
+					if Wants(set, owner, key, version) and not (best[key] and best[key].v >= version) then
+						best[key] = { v = version, peer = peer }
+					end
+				end
+			end
+		end
+		fetching[name] = fetching[name] or {}
+		local requests = {} -- peer -> keys
+		for key, offer in pairs(best) do
+			local asked = fetching[name][key]
+			if not (asked and asked.v >= offer.v and now < asked.till) then
+				fetching[name][key] = { v = offer.v, till = now + RELAY_RETRY }
+				requests[offer.peer] = requests[offer.peer] or {}
+				table.insert(requests[offer.peer], key)
+			end
+		end
+		for peer, keys in pairs(requests) do
+			Comms.SendDocument(peer.name, { t = "fetch", ds = name, keys = keys })
+		end
+	end
+end
+
+local function FetchSoon()
+	if fetchTimer then
+		fetchTimer:Cancel()
+	end
+	fetchTimer = C_Timer.NewTimer(RELAY_WAIT, FetchOffered)
+end
+
 -- Every so often, while nothing is moving, the fingerprints of our copies go to the partner
--- again; it sends full copies of any that drifted without a change list noticing.
+-- again; it sends full copies of any that drifted without a change list noticing. Our offers go
+-- along, for changes the partner missed before their owner logged off.
 local function CheckPeers()
 	local now = GetTime()
 	for _, peer in pairs(peers) do
@@ -274,6 +435,7 @@ local function CheckPeers()
 			Util.Debug("checking copies with " .. peer.name)
 			for _, name in ipairs(order) do
 				Comms.SendDocument(peer.name, { t = "check", ds = name, have = HeldFingerprints(peer, datasets[name]) })
+				SendOffer(peer, datasets[name])
 			end
 		end
 	end
@@ -309,13 +471,14 @@ local function StartSession(partnerId, name)
 	local old = peers[partnerId]
 	EndSession(partnerId)
 	local peer = { id = partnerId, name = name, norm = Util.Norm(name), started = GetTime(), theirs = {}, manifests = {},
-		sync = {} }
+		offers = {}, sync = {} }
 	peers[partnerId] = peer
 	peerIdByNorm[peer.norm] = partnerId
 	deferred[partnerId] = {}
 	db.partners[partnerId].characters[peer.norm] = name
 	for _, setName in ipairs(order) do
 		SendManifest(peer, datasets[setName])
+		SendOffer(peer, datasets[setName])
 	end
 	SendNames(peer)
 	if not old or old.norm ~= peer.norm then
@@ -415,6 +578,7 @@ function Link.OnPeerGone(target)
 	local partnerId = peerIdByNorm[norm]
 	if partnerId then
 		EndSession(partnerId)
+		FetchSoon() -- its characters can come from another partner now
 	end
 end
 
@@ -451,12 +615,13 @@ function documents.manifest(peer, set, doc)
 	peer.theirs[set.name] = theirs
 	local sync = SyncState(peer, set)
 	local have = type(doc.have) == "table" and doc.have or {}
+	local versions = {}
 	for key, data in pairs(store) do
 		if not state.mirrors[key] and not theirs[key] then
 			local held = type(have[key]) == "table" and have[key] or nil
 			local heldRev = held and tonumber(held.r) or 0
-			if held and held.h == Util.ContentHash(data) then
-				sync.shadows[key] = { rev = heldRev, data = Util.Copy(data) }
+			if Matches(set, key, data, held, versions) then
+				sync.shadows[key] = { rev = heldRev, v = VersionOf(set, key), data = Util.Copy(data) }
 				if sync.dirty[key] then
 					FlushSoon()
 				end
@@ -465,6 +630,7 @@ function documents.manifest(peer, set, doc)
 			end
 		end
 	end
+	SendVersions(peer, set, versions)
 end
 
 -- The partner's periodic fingerprints of its copies of our characters. Characters with changes
@@ -475,6 +641,7 @@ function documents.check(peer, set, doc)
 	local now = GetTime()
 	local waiting = deferred[peer.id] and deferred[peer.id][set.name] or {}
 	local theirs = peer.theirs[set.name] or {}
+	local versions = {}
 	for key, data in pairs(Store(set)) do
 		local shadow = sync.shadows[key]
 		local busy = sync.dirty[key] or waiting[key] ~= nil
@@ -482,11 +649,13 @@ function documents.check(peer, set, doc)
 		if not state.mirrors[key] and not theirs[key] and not busy then
 			local held = type(have[key]) == "table" and have[key] or nil
 			local current = Util.ContentHash(data)
-			if held and held.h == current then
+			if Matches(set, key, data, held, versions) then
 				sync.recheck[key] = nil
 				if not shadow then
-					sync.shadows[key] = { rev = tonumber(held.r) or 0, data = Util.Copy(data) }
+					shadow = { rev = held and tonumber(held.r) or 0, data = Util.Copy(data) }
+					sync.shadows[key] = shadow
 				end
+				shadow.v = VersionOf(set, key)
 			elseif sync.recheck[key] == current then
 				-- A full copy of exactly this data already went over and still doesn't match:
 				-- something in the packing, not drift. Sending it again wouldn't help.
@@ -499,6 +668,49 @@ function documents.check(peer, set, doc)
 			end
 		end
 	end
+	SendVersions(peer, set, versions)
+end
+
+-- Our copies of these characters match the owner's; it tells us which version that is.
+function documents.same(peer, set, doc)
+	for key, version in pairs(type(doc.v) == "table" and doc.v or {}) do
+		local mirror = set.spec.state.mirrors[key]
+		if mirror and mirror.partner == peer.id then
+			mirror.v = tonumber(version)
+		end
+	end
+end
+
+-- The partner's copies of other accounts' characters. We wait a little before asking for any: the
+-- owner may be about to link with us, and other partners may hold newer ones.
+function documents.offer()
+	FetchSoon()
+end
+
+function documents.fetch(peer, set, doc)
+	for _, key in ipairs(type(doc.keys) == "table" and doc.keys or {}) do
+		if type(key) == "string" and set.spec.state.mirrors[key] then
+			if IsInInstance() then
+				DeferredFor(peer.id, set)[key] = 0
+			else
+				SendRelay(peer, set, key)
+			end
+		end
+	end
+end
+
+-- A third account's character, passed on by a partner. By now its owner may be connected, or have
+-- sent something newer: then we don't need it.
+function documents.relay(_, set, doc)
+	local key = doc.key
+	if not Wants(set, doc.o, key, doc.v) or (set.spec.Valid and not set.spec.Valid(doc.data)) then
+		return
+	end
+	local mirrors = set.spec.state.mirrors
+	local old = mirrors[key]
+	Store(set)[key] = doc.data
+	mirrors[key] = { partner = doc.o, rev = (old and old.rev or 0) + 1, v = doc.v, updated = tonumber(doc.u) or time() }
+	Mirrored(set, key)
 end
 
 function documents.snap(peer, set, doc)
@@ -506,7 +718,7 @@ function documents.snap(peer, set, doc)
 		return
 	end
 	Store(set)[doc.key] = doc.data
-	set.spec.state.mirrors[doc.key] = { partner = peer.id, rev = tonumber(doc.r) or 0, updated = time() }
+	set.spec.state.mirrors[doc.key] = { partner = peer.id, rev = tonumber(doc.r) or 0, v = tonumber(doc.v), updated = time() }
 	SyncState(peer, set).asked[doc.key] = nil
 	Mirrored(set, doc.key)
 end
@@ -529,6 +741,7 @@ function documents.delta(peer, set, doc)
 	end
 	Util.Apply(data, doc.c)
 	mirror.rev = doc.r
+	mirror.v = tonumber(doc.v)
 	mirror.updated = time()
 	Mirrored(set, doc.key)
 end
@@ -558,6 +771,8 @@ function Link.OnDocument(sender, doc)
 	peer.lastDoc = GetTime()
 	if doc.t == "manifest" then
 		peer.manifests[doc.ds] = doc
+	elseif doc.t == "offer" and type(doc.by) == "table" then
+		peer.offers[doc.ds] = doc.by -- also for a dataset that registers here later
 	end
 	local set = datasets[doc.ds]
 	if set then
@@ -820,6 +1035,7 @@ function AccountLink.Register(name, spec)
 	local state = spec.state
 	state.owned = state.owned or {}
 	state.mirrors = state.mirrors or {}
+	state.stamps = state.stamps or {}
 	local current = spec.CurrentKey()
 	if current then
 		state.owned[current] = true
@@ -828,11 +1044,18 @@ function AccountLink.Register(name, spec)
 	local set = { name = name, spec = spec }
 	datasets[name] = set
 	order[#order + 1] = name
+	if current then
+		Stamp(set, current).touched = true -- logging in alone may have changed it
+	end
 	-- Sessions already running learn about it now.
 	for _, peer in pairs(peers) do
 		SendManifest(peer, set)
+		SendOffer(peer, set)
 		if peer.manifests[name] then
 			documents.manifest(peer, set, peer.manifests[name])
+		end
+		if peer.offers[name] then
+			FetchSoon()
 		end
 	end
 end
@@ -840,6 +1063,7 @@ end
 function AccountLink.Changed(name, key)
 	local set = datasets[name]
 	if set and type(key) == "string" and not set.spec.state.mirrors[key] then
+		Stamp(set, key).touched = true -- kept in the saved variables, for when nobody is connected
 		for _, peer in pairs(peers) do
 			SyncState(peer, set).dirty[key] = true
 		end

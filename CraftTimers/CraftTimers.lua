@@ -912,7 +912,7 @@ events:SetScript("OnEvent", function(_, event, arg, ...)
 		db.characters = db.characters or {} -- key -> { name, class, cds }
 		db.acks = db.acks or {}
 		db.minimap = db.minimap or { angle = 200 }
-		db.link = db.link or {} -- AccountLink's owned/mirrors
+		db.link = db.link or {} -- AccountLink's owned/mirrors/stamps
 		return
 	end
 	if not db then

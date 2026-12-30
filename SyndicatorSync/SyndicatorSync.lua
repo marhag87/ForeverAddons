@@ -11,7 +11,7 @@ local SYNDICATOR_EVENTS = {
 }
 local DATASET = "syndicator"
 
-local db -- SyndicatorSyncDB: { owned, mirrors }, kept by AccountLink
+local db -- SyndicatorSyncDB: { owned, mirrors, stamps }, kept by AccountLink
 local ready = false
 
 local function Print(text)

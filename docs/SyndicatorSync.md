@@ -11,7 +11,7 @@ Mirrors Syndicator's characters between two paired accounts while both are onlin
 
 ## Interface
 - `/ssync` (status: AccountLink's, then the copies held with their age), `pair <name>` and `unpair` (forwarded to AccountLink), `resync` (Syndicator data only), `forget` (`Syndicator.API.DeleteCharacter` on every mirror), `debug` (AccountLink's).
-- `SyndicatorSyncDB` (account-wide): `owned[key]`, `mirrors[key] = {partner, rev, updated}`.
+- `SyndicatorSyncDB` (account-wide): `owned[key]`, `mirrors[key] = {partner, rev, v, updated}`, `stamps[key]` (AccountLink's versions).
 - Dependencies: Syndicator, AccountLink. Syndicator: `API.IsReady`, `GetCurrentCharacter`, `DeleteCharacter`, `CallbackRegistry` (`Ready` and the cache events), `SYNDICATOR_DATA.Characters`, fires `MailCacheUpdate(key)`. CombinedBagOrder's BankView refreshes on that event.
 - Test: `tests/link_sync_test.lua` (see `docs/AccountLink.md`); `run link_sync_test SyndicatorSync` loads AccountLink through the .toc dependency.
 

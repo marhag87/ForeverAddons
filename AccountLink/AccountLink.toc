@@ -2,7 +2,7 @@
 ## Title: Account Link
 ## Notes: Pairs your accounts for multiboxing (two or more) and keeps other addons' data about your characters in step between them while they're online. Used by Syndicator Sync and Craft Timers. /alink pair pairs with your party; /alink shows the pairing.
 ## Author: Martin
-## Version: 1.2.0
+## Version: 1.3.0
 ## IconTexture: Interface\Icons\INV_Misc_Key_03
 ## SavedVariables: AccountLinkDB
 
