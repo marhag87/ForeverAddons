@@ -1,0 +1,10 @@
+## Interface: 16001
+## Title: Ride Bell
+## Notes: Wuber's alert character only hears about new summon requests, not about every invite, payment and button, and shows no alert counter.
+## Author: Martin
+## Version: 1.1.0
+## Category: Transportation
+## IconTexture: Interface\Icons\INV_Misc_Bell_01
+## Dependencies: Wuber
+
+RideBell.lua
