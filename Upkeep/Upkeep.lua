@@ -240,9 +240,11 @@ bar:SetSize(220, 20)
 bar:SetPoint("CENTER", 0, BAR_FALLBACK_Y)
 bar:Hide()
 
-local barBg = bar:CreateTexture(nil, "BACKGROUND")
-barBg:SetAllPoints()
-barBg:SetColorTexture(0, 0, 0, 0.6)
+do
+  local barBg = bar:CreateTexture(nil, "BACKGROUND")
+  barBg:SetAllPoints()
+  barBg:SetColorTexture(0, 0, 0, 0.6)
+end
 
 local status = CreateFrame("StatusBar", nil, bar)
 status:SetPoint("TOPLEFT", 1, -1)
@@ -528,8 +530,17 @@ local function AddIconArt(t)
   t.glow:SetSize(ICON_SIZE * 1.4, ICON_SIZE * 1.4)
   t.glow:SetBlendMode("ADD")
   t.glow:Hide()
-  -- How many you carry, for an item that stacks, as on an action button.
-  t.count = t:CreateFontString(nil, "OVERLAY", "NumberFontNormalSmall")
+  -- The time left on something you're reminded of before it runs out, swept as a cooldown
+  -- is on an action button.
+  t.cooldown = CreateFrame("Cooldown", nil, t, "CooldownFrameTemplate")
+  t.cooldown:SetDrawBling(false)
+  t.cooldown:SetHideCountdownNumbers(true)
+  -- How many you carry, for an item that stacks, as on an action button. On a frame of its
+  -- own, to stay above the sweep.
+  local top = CreateFrame("Frame", nil, t)
+  top:SetAllPoints()
+  top:SetFrameLevel(t.cooldown:GetFrameLevel() + 1)
+  t.count = top:CreateFontString(nil, "OVERLAY", "NumberFontNormalSmall")
   t.count:SetDrawLayer("OVERLAY", 7)
   t.count:SetPoint("BOTTOMRIGHT", t, "BOTTOMRIGHT", -1, 1)
   t.count:SetJustifyH("RIGHT")
@@ -570,8 +581,8 @@ end
 
 --------------------------------------------------------------------------------
 -- Reminder icons. Each reminder is an entry: { id, icon, click, item or spell or tooltip,
--- glow, desaturate }. Wherever it can be, it is a secure action button, so a click casts
--- the spell or uses the item, and mouseover shows its tooltip.
+-- glow, desaturate, expires, duration }. Wherever it can be, it is a secure action button, so
+-- a click casts the spell or uses the item, and mouseover shows its tooltip.
 --
 -- The game freezes such buttons in combat: they cannot appear, disappear, move or change
 -- what they do. So a reminder that comes up in combat shows at once as a plain icon, with
@@ -637,6 +648,31 @@ local function CountText(e)
   return n > 9999 and "*" or tostring(n)
 end
 
+-- Gives an entry for something still up its sweep: how much is left until expires, out of the
+-- early warning (seconds) while within it, else out of full, its whole duration. So an early
+-- warning starts dark and clears as it runs out, rather than starting nearly clear. Nothing
+-- without an end, or when the whole duration isn't known.
+local function SetTimeLeft(e, expires, now, early, full)
+  if not expires or expires <= now then return end
+  local duration = early and expires - now <= early and early or full
+  if duration and duration > 0 then e.expires, e.duration = expires, duration end
+end
+
+-- Draws an entry's sweep, or clears it. Set again only when it changes, allowing for an
+-- expiry that wavers a little between readings.
+local function DrawSweep(t, e, dimmed)
+  local expires = not dimmed and e.duration and e.expires
+  if not expires or expires <= GetTime() then
+    if t.sweepEnd then
+      t.sweepEnd = nil
+      CooldownFrame_Clear(t.cooldown)
+    end
+  elseif not t.sweepEnd or math.abs(t.sweepEnd - expires) > 0.5 or t.sweepLength ~= e.duration then
+    t.sweepEnd, t.sweepLength = expires, e.duration
+    CooldownFrame_Set(t.cooldown, expires - e.duration, e.duration, 1)
+  end
+end
+
 -- Greyed, and glowing in combat, for something missing; in full colour and unlit for
 -- something you could do (desaturate = false). Dimmed while it waits to go.
 local function Style(t, e, combat, pulse, dimmed)
@@ -647,6 +683,7 @@ local function Style(t, e, combat, pulse, dimmed)
     t.count:SetText(count)
   end
   t.count:SetAlpha(dimmed and 0.25 or 1)
+  DrawSweep(t, e, dimmed)
   if not e.desaturate then
     t.icon:SetDesaturated(false)
     t.icon:SetAlpha(dimmed and 0.25 or 0.9)
@@ -831,6 +868,7 @@ local function RowAdd(row, id, info)
   e.icon = info.icon or "Interface/Icons/INV_Misc_QuestionMark"
   e.tooltip, e.glow, e.desaturate = info.tooltip, info.glow ~= false, info.desaturate ~= false
   e.hint = info.hint
+  e.expires, e.duration = tonumber(info.expires), tonumber(info.duration)
   e.item, e.spell = tonumber(info.item), tonumber(info.spell)
   local wasShown = Shown(e)
   e.resting = info.resting == true
@@ -940,6 +978,8 @@ selfRow.place = PlaceSelfRow
 -- info.spell:      a spell id; mouseover shows that spell's own tooltip.
 -- info.tooltip:    text shown on mouseover, when neither item nor spell is given.
 -- info.hint:       a green line added under the tooltip, such as what each click does.
+-- info.expires, info.duration: when it runs out (GetTime() time) and out of how many seconds,
+--                  for something still up; the icon sweeps the time left as a cooldown does.
 -- info.glow:       false to stay unlit in combat.
 -- info.desaturate: false to show the icon in full colour, unlit.
 -- info.resting:    true to show it in rested areas and while mounted too, where reminders
@@ -1000,6 +1040,8 @@ local function BlessingReminder()
     if key == lastMine then pick = key end
   end
   blessingShown = BlessingEntry("Upkeep.blessing", pick, "player")
+  local up = selfView[pick]  -- a lower rank of it, from another paladin
+  if up then SetTimeLeft(blessingShown, up.exp, now, nil, up.dur) end
   return blessingShown
 end
 
@@ -1229,8 +1271,11 @@ local function ReadWeapon(slot)
     local option, rank, exp = TooltipEnchant(slot)
     if option then
       weaponLast[slot] = option
+      -- The tooltip gives whole minutes; the button's expiry is exact. When they're further
+      -- apart than that, the button is for another enchant on the weapon.
       local _, buttonExp = EnchantButton(slot)
-      weaponState[slot] = { option = option, rank = rank, exp = exp or buttonExp }
+      if not exp or (buttonExp and math.abs(buttonExp - exp) <= 60) then exp = buttonExp end
+      weaponState[slot] = { option = option, rank = rank, exp = exp }
       return
     elseif option == false then
       weaponState[slot] = false
@@ -1298,6 +1343,7 @@ local function WeaponReminders(out)
       local entry = WeaponEntry(slot, weaponOptions[pick])
       -- An early warning for one still up doesn't glow; only a gap does.
       entry.glow = not st or outranked or false
+      if st then SetTimeLeft(entry, st.exp, now, weaponOptions.early) end
       out[#out + 1] = entry
     end
   end
@@ -1307,18 +1353,23 @@ end
 -- bags, at the best rank you carry. A left click puts it on the main hand, a right click
 -- on the off hand when that holds a weapon. With none in your bags, once you know Poisons,
 -- Instant Poison stands in and a click opens Poisons to make some. As above, they glow in
--- combat for a gap, not for an early warning.
+-- combat for a gap, not for an early warning. With neither weapon bare, they sweep the time
+-- left on the one that runs out first.
 local function PoisonReminders(out)
   local now = GetTime()
-  local need, gap = false, false
+  local need, gap, bare, expires = false, false, false, nil
   for _, slot in ipairs(WEAPON_SLOTS) do
     local wants, st, _, outranked = WeaponNeed(slot, now)
     if wants then
       need = true
       gap = gap or not st or outranked or false
+      bare = bare or not st
+      if st and st.exp and st.exp < (expires or math.huge) then expires = st.exp end
     end
   end
   if not need then return end
+  if bare then expires = nil end
+  local first = #out + 1
   local mainHand = HasWeapon(16) and not HoldingFishingPole()
   local offHand = HasWeapon(17)
   local carried = false
@@ -1348,6 +1399,7 @@ local function PoisonReminders(out)
       hint = "None in your bags. Click to open Poisons.",
     }
   end
+  for i = first, #out do SetTimeLeft(out[i], expires, now, weaponOptions.early) end
 end
 
 -- Self buffs from SELF_BUFFS, for this class.
@@ -1484,6 +1536,9 @@ local function SelfBuffReminders(out)
         click = { type = "spell", spell = spell, unit = "player" },
         glow = gap,  -- an early warning for one still up doesn't glow; only a gap does
       }
+      if st then
+        SetTimeLeft(out[#out], st.exp, now, e.spells.early, e.dur[st.spell] or e.spells.duration)
+      end
     end
   end
 end
@@ -1667,16 +1722,18 @@ local function BuffState(names, trusted, buff)
   if trusted then return false end
 end
 
--- Well-Rested's stacks and seconds left, or nil if it isn't on you or can't be read.
+-- Well-Rested's stacks, seconds left and whole duration (nil if hidden), or nil if it isn't
+-- on you or can't be read.
 local function WellRested()
   local find = C_UnitAuras and C_UnitAuras.GetAuraDataBySpellName
   if not find then return end
   local ok, aura = pcall(find, "player", BAG_BUFF, "HELPFUL")
   if not ok or not aura then return end
-  local stacks, exp = aura.applications, aura.expirationTime
+  local stacks, exp, full = aura.applications, aura.expirationTime, aura.duration
   if isSecret(stacks) or isSecret(exp) or type(exp) ~= "number" then return end
   local left = exp > 0 and exp - GetTime() or math.huge
-  return math.max(tonumber(stacks) or 0, 1), left
+  if isSecret(full) or type(full) ~= "number" then full = nil end
+  return math.max(tonumber(stacks) or 0, 1), left, full
 end
 
 local function OnCooldown(id)
@@ -1724,11 +1781,12 @@ local function XPReminders(out)
       foodEntry = BestFood()
     end
     -- wanted stays nil when that can't be told, and the reminder stays as it was.
-    local rested, wanted = BuffState(names, trusted, BAG_BUFF), nil
+    local rested, wanted, left, full = BuffState(names, trusted, BAG_BUFF), nil, nil, nil
     if rested == false then
       wanted = true
     elseif rested then
-      local stacks, left = WellRested()
+      local stacks
+      stacks, left, full = WellRested()
       wanted = stacks ~= nil and (stacks < BAG_STACKS or left < BAG_EARLY)
     end
     if not sleepingBag or wanted == false or OnCooldown(sleepingBag) then
@@ -1738,6 +1796,10 @@ local function XPReminders(out)
         id = "Upkeep.sleepingbag", icon = ItemIcon(sleepingBag), item = sleepingBag,
         click = { type = "item", item = "item:" .. sleepingBag }, glow = false,
       }
+    end
+    if bagEntry and wanted then
+      bagEntry.expires, bagEntry.duration = nil, nil
+      if left and left < math.huge then SetTimeLeft(bagEntry, now + left, now, BAG_EARLY, full) end
     end
   end
   if foodEntry then out[#out + 1] = foodEntry end
@@ -1775,8 +1837,6 @@ end
 -- Duration is ignored; the question is only whether a cast of yours would add anything.
 --------------------------------------------------------------------------------
 
-local TARGET_X, TARGET_Y = 23, -22  -- from the target frame's top-left corner
-
 -- The buttons are children of the target frame, so they go when it does, even in combat.
 -- Nothing on a target is readable in combat, and targets change too often to carry an old
 -- reading forward, so a secure state driver hides the row in combat.
@@ -1786,6 +1846,7 @@ local targetPlain = NewPlainRow(1)
 -- Anchored by the bottom-left corner to the target frame, so the row grows rightwards and
 -- follows the target frame wherever the client lays it out. Out of combat only.
 local function TargetAnchor(frame, shift)
+  local TARGET_X, TARGET_Y = 23, -22  -- from the target frame's top-left corner
   frame:ClearAllPoints()
   if TargetFrame then
     frame:SetPoint("BOTTOMLEFT", TargetFrame, "TOPLEFT", TARGET_X + shift, TARGET_Y)

@@ -54,6 +54,8 @@ end
 
 local env = setmetatable({
   CreateFrame = NewFrame,
+  CooldownFrame_Set = function(cd, start, duration) cd.sweep = { start = start, duration = duration } end,
+  CooldownFrame_Clear = function(cd) cd.sweep = nil end,
   UnitClass = function() return "Warrior", "WARRIOR" end,
   UnitLevel = function() return 30 end,
   GetMaxLevelForPlayerExpansion = function() return 60 end,
@@ -93,7 +95,7 @@ local env = setmetatable({
     GetSpellTexture = function(id) return id end,
   },
   C_UnitAuras = { GetAuraDataByIndex = function() return nil end,
-    GetAuraDataBySpellName = function(unit, name) if rested and name == "Well-Rested" then return { applications = stacks, expirationTime = clock + expires } end end },
+    GetAuraDataBySpellName = function(unit, name) if rested and name == "Well-Rested" then return { applications = stacks, expirationTime = clock + expires, duration = 7200 } end end },
   UnitExists = function() return false end,
   issecretvalue = function() return false end,
   wipe = function(t) for k in pairs(t) do t[k] = nil end return t end,
@@ -129,6 +131,20 @@ local function Report(label)
   print(label .. ": " .. (#out > 0 and table.concat(out, " ") or "no buttons"))
 end
 
+local failed = false
+-- The sleeping bag button's sweep, as "<seconds left> of <duration>".
+local function CheckSweep(label, want)
+  local got = "no button"
+  for _, b in ipairs(buttons) do
+    if b.shown and b.attrs.item == "item:211527" then
+      local s = b.cooldown.sweep
+      got = s and ("%d of %d"):format(s.start + s.duration - clock + 1, s.duration) or "none"
+    end
+  end
+  if got ~= want then failed = true end
+  print((got == want and "PASS " or "FAIL ") .. label .. ": " .. got)
+end
+
 Fire("PLAYER_LOGIN")
 Tick()
 Report("after login")
@@ -156,16 +172,23 @@ for _, f in ipairs(frames) do
   if f.driver then print("state driver on a frame:", f.driver) end
 end
 Report("before any buff")
+CheckSweep("not rested: no sweep", "none")
 buffed = true
 Tick()
 Report("well fed")
 rested, stacks, expires = true, 1, 7000
 Tick()
 Report("well rested, 1 stack")
+CheckSweep("1 stack: of the whole duration", "7000 of 7200")
 stacks = 3
 Tick()
 Report("well rested, 3 stacks")
+CheckSweep("3 stacks: not offered", "no button")
 expires = 300
 Tick()
 Report("well rested, 3 stacks, 5 min left")
-print("ok")
+CheckSweep("5 min left: of the 10 minute warning", "300 of 600")
+rested = false
+Tick()
+CheckSweep("gone: no sweep", "none")
+print(failed and "FAILED" or "ok")

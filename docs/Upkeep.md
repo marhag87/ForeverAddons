@@ -8,7 +8,7 @@ Paladin seal duration bar, plus one row of clickable reminders for anything you 
 ## How it works
 - Polling: `Every(0.05, UpdateSeal)`, `Every(0.1, UpdateSelf)`, `Every(0.1, UpdateTarget)`. Each runs on its own OnUpdate frame, so an error in one can't stop the others.
 - Events only reseed or re-lay-out: `PLAYER_LOGIN` (places the bar and rows, then `SeedKnown`, `SeedWeaponEnchants`, `SeedSelfBuffs`, `SeedXP`), `SPELLS_CHANGED`, `BAG_UPDATE_DELAYED`, `PLAYER_UPDATE_RESTING`, `PLAYER_REGEN_ENABLED` (lays out rows marked `dirty` and redraws in the same frame, so a plain icon never shows beside its new button).
-- Each update builds a list of wanted entries (`{id, icon, click, item|spell|tooltip, hint, glow, desaturate}`) and `Sync`s it into `selfRow` or `targetRow`. `selfOwned`/`targetOwned` record which ids each source added.
+- Each update builds a list of wanted entries (`{id, icon, click, item|spell|tooltip, hint, glow, desaturate, expires, duration}`) and `Sync`s it into `selfRow` or `targetRow`. `selfOwned`/`targetOwned` record which ids each source added.
 - A row holds `SecureActionButtonTemplate` buttons (`RowButton`) for laid-out entries, and a plain-icon row (`selfPlain`, `targetPlain`) for entries waiting for combat to end (`Pending`). The order is first come first placed (`row.order`): buttons first, plain icons after them (`ShiftSelfPlain`).
 - `RowAdd` only lays the row out again for a new id, a changed click (`SameClick`) or a change in resting visibility. Icon, tooltip and glow are read live by `Style`. A reminder removed in combat dims (`e.removed`) until combat ends, and adding it again before then brings it back.
 - Casts: `UNIT_SPELLCAST_SENT` records the castGUID in `sentCasts`, and only a matching `UNIT_SPELLCAST_SUCCEEDED` calls `OnCast`. That starts timers for seals, self-buffs, enchants and blessings on yourself, for when auras can't be read.
@@ -25,6 +25,7 @@ Paladin seal duration bar, plus one row of clickable reminders for anything you 
   - `spell`: shows that spell's tooltip.
   - `tooltip`: plain text, used only when there's no `item` or `spell`.
   - `hint`: a green line added under the tooltip, such as what each click does (2.27).
+  - `expires` (in `GetTime()` time) and `duration` (seconds), both needed: for something still up, sweeps the time left over the icon (2.28).
   - `glow = false`: stays unlit in combat.
   - `desaturate = false`: full colour, unlit.
   - `resting = true`: still shows in rested areas and while mounted.
@@ -41,6 +42,12 @@ Paladin seal duration bar, plus one row of clickable reminders for anything you 
 - Experience food: you only count as fed with a "Well Fed" buff whose tooltip says "xperience". Well-Rested and Camp Benefits mention experience too, and counting them was a bug. Food that mentions "Fishing Skill" (Filet of Redgill) is kept for fishing; the user chose this. The pick is the highest item level, then the biggest stack.
 - Sleeping bag: offered when it's off cooldown and Well-Rested is missing, under `BAG_STACKS` (3) or under `BAG_EARLY` (10 min) left.
 - Glow is only for real gaps. Early warnings (`early`; Shaman imbues warn 5 min ahead), experience food, the sleeping bag and target blessings stay unlit. The experience reminders don't come or go during combat.
+- Time left as a sweep (2.28). The user asked: "if a buff is shown when there is duration left, show the swipe to indicate duration left, you might be able to reuse the one blizzard uses for the action bar". `CooldownFrameTemplate` with `CooldownFrame_Set`, on buttons and plain icons alike, drawn by `DrawSweep` from `Style`.
+  - It runs as on an action button: dark at first, clearing as the time goes, so it's gone when the buff is.
+  - Within an early warning it's measured against the warning (5 min; 10 for the sleeping bag), not the buff's whole duration: 5 of 30 minutes would start nearly clear and hardly move. This is my call, not the user's. Outside one (a lower rank still up, Well-Rested under 3 stacks) it's against the whole duration.
+  - No sweep for a lower-rank weapon enchant with more than 5 min left (its whole duration isn't readable), for anything missing, or on the target row, where duration is ignored.
+  - Poison buttons serve both weapons, so they sweep the one that ends first, and not at all while a weapon is bare.
+  - No countdown numbers: the icon is 24 px and the corner holds the count. The count is on a frame of its own, to stay above the sweep.
 - A lower rank than you know counts as missing; a rank that can't be read doesn't, so it never nags without reason.
 - Self-buff clicks carry `unit = "player"`, so Arcane Intellect lands on you even with a friendly target.
 - Mage (2.21): Arcane Intellect, where Arcane Brilliance or another mage's cast also counts, and one armor: Ice, Frost or Mage Armor. The user asked for "a mage shield that behaves like Lightning and Water Shield". Forever's mage trainer list (WhatsTraining `Classes/Camelot/Mage.lua`) has no kept-up shield, so the armors are it. Ice Armor is listed first, so it's suggested over Frost Armor, but Frost Armor already up still counts.
@@ -58,13 +65,15 @@ Paladin seal duration bar, plus one row of clickable reminders for anything you 
 ## Gotchas
 - The spellbook can't be enumerated. Every rank is listed by spell id (lowest first, so a position is a rank) and checked with `IsSpellKnown`, falling back to `IsPlayerSpell` for rune spells such as Water Shield 408510. A new spell needs its ids added to the tables.
 - `AurasTrusted`: in combat, no scan is believed. Out of combat, a scan of your own buffs is believed only if it read as many as `BuffFrame` shows (`ShownBuffCount`).
-- `GetWeaponEnchantInfo` reports no enchant on this client. Enchants come from lines on the weapon's tooltip (`TooltipEnchant`; `RankAfterName` reads "2", "II" or nothing). In combat they come from `BuffFrame`'s TempEnchant buttons (`EnchantButton`), which can't tell your enchant from a whetstone. `OnCast` assumes an enchant lands on the main hand.
+- `GetWeaponEnchantInfo` reports no enchant on this client. Enchants come from lines on the weapon's tooltip (`TooltipEnchant`; `RankAfterName` reads "2", "II" or nothing). The tooltip gives whole minutes, so the buff frame's button for that weapon supplies the exact expiry when the two are within a minute of each other. In combat they come from `BuffFrame`'s TempEnchant buttons (`EnchantButton`), which can't tell your enchant from a whetstone. `OnCast` assumes an enchant lands on the main hand.
 - `UNIT_SPELLCAST_SUCCEEDED` for "player" also brings other players' seal casts and procs such as Seal of Command's hit (20424). Keep the `sentCasts` filter.
+- Lua allows 200 locals at the top level of a file, and `Upkeep.lua` has about 10 left (measured 2026-12-30). The lint reports it as `local-limit` a little early. Before adding a section, put helpers in a `do` block or a function.
 - English text is matched in several places: "Seal of", "Blessing of", enchant prefixes, poison item names, "xperience", "Use:", "Fishing Skill", "Well Fed", "Well-Rested", "Cozy Sleeping Bag", and times such as "(N min)".
 - Food text loads in the background. `UseText` asks for the item and spell data and returns false until it's there. `GetItemSpell` can also return nothing for a cached item whose spell hasn't loaded, so `XPVerdict` doesn't judge food that has neither a description nor a "Use:" line. `SeedXP` looks again every 3 s, up to `XP_RETRIES` (5) times. `xpFoodOf` keeps a yes for the session; a no is read again at every look (each bag change). Before 2.19, a too-early read marked food as giving no experience for the session (seen on a Shaman at 59).
 - Counts show only for items that stack (`Stacks`, which is nil until the item loads), and as "*" above 9999.
 
 ## Open
+- 2.28 (the time-left sweep) was reported working in game by the user on 2026-12-30. Which reminders were seen with it wasn't said.
 - Untested in game: sleeping-bag stacks and early warning, rested-area hiding (mounted hiding works), the Druid self buffs (2.25), including a click while in Cat or Bear Form. Target reminders staying up in a rested area (2.26) were confirmed by the user in game on 2026-12-20; staying up while mounted wasn't reported on separately. The target-frame blessing buttons on a Paladin work (2026-11-29, players only).
 - 2.27 (Rogue poisons and `/upkeep rested`) was reported working in game by the user on 2026-12-20, tried in a city with `/upkeep rested show`. Which poison cases were tried wasn't said. Not separately confirmed: the stand-in Instant Poison (whether `IsSpellKnown(2842)` is true once you know Poisons), the early warning, and the right click on the off hand.
 - `/upkeep`'s preview shows nothing on a non-Paladin, because `UpdateSeal` hides the bar.

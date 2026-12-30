@@ -81,6 +81,8 @@ local targetAuras = {} -- auras on the target, readable out of combat
 
 local env = setmetatable({
   CreateFrame = NewFrame,
+  CooldownFrame_Set = function(cd, start, duration) cd.sweep = { start = start, duration = duration } end,
+  CooldownFrame_Clear = function(cd) cd.sweep = nil end,
   UnitClass = function()
     if mode == "paladin" or mode == "target" then return "Paladin", "PALADIN" end
     if mode == "druidtarget" or mode == "druid" then return "Druid", "DRUID" end
@@ -173,6 +175,18 @@ local function Plain()
   return n
 end
 
+-- The sweep on the first shown button (or plain icon): "<seconds left> of <duration>".
+local function Sweep()
+  for _, f in ipairs(frames) do
+    local cd = f.shown and (f.template == "SecureActionButtonTemplate" or f.entry) and rawget(f, "cooldown")
+    if cd then
+      local s = cd.sweep
+      return s and ("%d of %d"):format(math.floor(s.start + s.duration - clock + 0.5), s.duration) or "none"
+    end
+  end
+  return "no icon"
+end
+
 local failed = false
 local function Check(label, got, want)
   local cond = got == want
@@ -223,6 +237,18 @@ if mode == "paladin" then
   auras[2].expirationTime = clock + 4 * 60
   Tick()
   Check("4 minutes left: the early warning", Shown(), "25780@player")
+  Check("its sweep, of the 5 minute warning", Sweep(), "239 of 300")
+  combat, lockdown = true, true
+  clock = clock + 100
+  Tick()
+  Check("in combat it goes on", Sweep(), "138 of 300")
+  clock = clock + 200
+  Tick()
+  Check("run out in combat: no sweep", Sweep(), "none")
+  combat, lockdown = false, false
+  auras[2].expirationTime = clock + 4 * 60
+  Fire("PLAYER_REGEN_ENABLED")
+  Tick()
   env.Upkeep.KeepBuff(25780, false)
   Tick()
   Check("no longer asked for", Shown(), "")
@@ -311,9 +337,11 @@ elseif mode == "druid" then
   auras = { Aura(9884), Aura(9910, "player", 600) }
   Tick()
   Check("a lower rank of the Mark counts as missing", Shown(), "9885@player")
+  Check("its sweep, of the whole half hour", Sweep(), "1799 of 1800")
   auras = { Aura(9885) }
   Tick()
   Check("Thorns gone: Thorns", Shown(), "9910@player")
+  Check("missing: no sweep", Sweep(), "none")
 else
   Check("nothing up: Arcane Intellect and Ice Armor", Shown(), "1461@player 7302@player")
   auras = { Aura(1461, "party1"), Aura(7301) }  -- another mage's Intellect, your Frost Armor
@@ -332,6 +360,7 @@ else
   combat, lockdown = true, true
   Tick()
   Check("Frost Armor running out in combat: a plain icon", Plain(), 1)
+  Check("run out: no sweep", Sweep(), "none")
   combat, lockdown = false, false
   auras = { Aura(1461) }
   Fire("PLAYER_REGEN_ENABLED")

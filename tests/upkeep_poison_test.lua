@@ -73,6 +73,8 @@ end
 
 local env = setmetatable({
   CreateFrame = NewFrame,
+  CooldownFrame_Set = function(cd, start, duration) cd.sweep = { start = start, duration = duration } end,
+  CooldownFrame_Clear = function(cd) cd.sweep = nil end,
   UnitClass = function() return "Rogue", "ROGUE" end,
   Enum = { ItemClass = { Consumable = 0, Weapon = 2 }, ItemWeaponSubclass = { Fishingpole = 20 } },
   NUM_BAG_SLOTS = 4,
@@ -165,6 +167,18 @@ local function Shown()
   return table.concat(out, " ")
 end
 
+-- The sweep on the first shown button (or plain icon): "<seconds left> of <duration>".
+local function Sweep()
+  for _, f in ipairs(frames) do
+    local cd = f.shown and (f.template == "SecureActionButtonTemplate" or f.entry) and rawget(f, "cooldown")
+    if cd then
+      local s = cd.sweep
+      return s and ("%d of %d"):format(math.floor(s.start + s.duration - clock + 0.5), s.duration) or "none"
+    end
+  end
+  return "no icon"
+end
+
 local failed = false
 local function Check(label, got, want)
   local cond = got == want
@@ -213,6 +227,26 @@ Check("both poisoned: nothing", Shown(), "")
 onWeapon[17] = "Crippling Poison (4 min)"
 Tick()
 Check("the off hand's running out: offered again", Shown(), "6949:L16,R17 3775:L16,R17")
+Check("its sweep, of the 5 minute warning", Sweep(), "239 of 300")
+-- The buff frame's button for it, with the exact expiry; then one for another enchant.
+local enchantButton = { auraType = "TempEnchant", buttonInfo = { ID = 17, expirationTime = clock + 271 },
+  IsShown = function() return true end }
+env.BuffFrame = { AuraContainer = { GetChildren = function() return enchantButton end },
+  IsVisible = function() return true end, IsExpanded = function() return true end }
+Tick()
+Check("the exact time from the buff frame", Sweep(), "270 of 300")
+enchantButton.buttonInfo.expirationTime = clock + 1800
+Tick()
+Check("a button for another enchant: the tooltip's time", Sweep(), "239 of 300")
+env.BuffFrame = nil
+onWeapon[16] = nil
+Tick()
+Check("the main hand bare as well: missing, so no sweep", Sweep(), "none")
+onWeapon[16] = "Instant Poison II (2 min)"
+Tick()
+Check("both running out: the one that ends first", Sweep(), "119 of 300")
+onWeapon[16] = "Instant Poison II (30 min)"
+Tick()
 combat = true
 Tick()
 Check("in combat, only running out: no glow", Shown(), "6949:L16,R17 3775:L16,R17")
