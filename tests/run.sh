@@ -27,6 +27,10 @@ run upkeep_selfbuff_test Upkeep/Upkeep.lua druidtarget
 run upkeep_selfbuff_test Upkeep/Upkeep.lua priesttarget
 run upkeep_poison_test Upkeep/Upkeep.lua
 run upkeep_group_test Upkeep/Upkeep.lua
+run provisions_test Provisions
+run provisions_test Provisions upkeep
+run provisions_test Provisions syndicator
+run provisions_test Provisions both
 run tandem_buff_test Tandem/Tandem.lua
 run tandem_invite_test Tandem
 run threatgap_fury_test ThreatGap/ThreatGap.lua

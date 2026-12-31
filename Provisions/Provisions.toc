@@ -1,0 +1,13 @@
+## Interface: 16001
+## Title: Provisions
+## Notes: Your raid consumables: what's in your bags, which buffs are on you and for how long, and what's still to buy. A minimap icon opens your set (left click) or a shopping list (right click). With Upkeep, reminders for what's missing or running out between pulls. /prov
+## Author: Martin
+## Version: 1.0
+## OptionalDeps: Upkeep, Syndicator
+## IconTexture: Interface\Icons\INV_Potion_32
+## SavedVariables: ProvisionsDB
+## SavedVariablesPerCharacter: ProvisionsCharDB
+
+Set.lua
+Windows.lua
+Minimap.lua
