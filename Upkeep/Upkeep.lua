@@ -760,7 +760,8 @@ local function NewButtonRow(parent, dir)
   local row = {
     panel = CreateFrame("Frame", nil, parent), dir = dir,
     entries = {},  -- id -> entry, plus click, removed, laidOut, hasButton
-    order = {},    -- ids, oldest first; the oldest sits nearest the anchor
+    order = {},    -- ids by place, then oldest first; the first sits nearest the anchor
+    added = 0,     -- entries ever added
     buttons = {},  -- by position
     shown = 0,     -- buttons laid out
     dirty = false, -- a change is waiting for combat to end
@@ -810,6 +811,11 @@ local function LayoutRow(row)
       table.remove(row.order, i)
     end
   end
+  table.sort(row.order, function(a, b)
+    local x, y = row.entries[a], row.entries[b]
+    if x.place ~= y.place then return x.place < y.place end
+    return x.added < y.added
+  end)
   local n = 0
   for _, id in ipairs(row.order) do
     local e = row.entries[id]
@@ -861,7 +867,8 @@ local function RowAdd(row, id, info)
   end
   local e = row.entries[id]
   if not e then
-    e = {}
+    row.added = row.added + 1
+    e = { added = row.added }
     row.entries[id] = e
     row.order[#row.order + 1] = id
   end
@@ -872,8 +879,9 @@ local function RowAdd(row, id, info)
   e.item, e.spell = tonumber(info.item), tonumber(info.spell)
   local wasShown = Shown(e)
   e.resting = info.resting == true
-  if not e.laidOut or not SameClick(e.click, click) or Shown(e) ~= wasShown then
-    e.click, e.removed, e.laidOut = click, nil, false
+  local place = tonumber(info.order) or 0
+  if not e.laidOut or not SameClick(e.click, click) or Shown(e) ~= wasShown or e.place ~= place then
+    e.click, e.place, e.removed, e.laidOut = click, place, nil, false
     LayoutRow(row)
   elseif e.removed then
     e.removed = nil  -- wanted again before it went; its button still does the right thing
@@ -950,24 +958,43 @@ local function ShiftSelfPlain()
   selfPlain.panel:ClearAllPoints()
   selfPlain.panel:SetPoint("BOTTOMLEFT", bar, "TOPLEFT", shift, 2)
 end
-selfRow.onLayout = ShiftSelfPlain
 ShiftSelfPlain()
 
--- Out of combat only. Puts the button row where the seal bar's top-left corner is,
--- matching PlaceBar's arithmetic.
-local function PlaceSelfRow()
-  local panel = selfRow.panel
+-- Out of combat only. Puts a button row where the seal bar's top-left corner is, matching
+-- PlaceBar's arithmetic, or shift further right.
+local function PlaceSelfRow(panel, shift)
   panel:ClearAllPoints()
   local hb = PlayerHealthBar()
   local hbWidth = hb and hb:GetWidth()
   local w, h = bar:GetWidth(), bar:GetHeight()
   if hbWidth and hbWidth > 0 then
-    panel:SetPoint("BOTTOMLEFT", hb, "TOP", -w / 2, BAR_GAP + h + 2)
+    panel:SetPoint("BOTTOMLEFT", hb, "TOP", -w / 2 + shift, BAR_GAP + h + 2)
   else
-    panel:SetPoint("BOTTOMLEFT", UIParent, "CENTER", -w / 2, BAR_FALLBACK_Y + h / 2 + 2)
+    panel:SetPoint("BOTTOMLEFT", UIParent, "CENTER", -w / 2 + shift, BAR_FALLBACK_Y + h / 2 + 2)
   end
 end
-selfRow.place = PlaceSelfRow
+
+-- Reminders added with combat = false: a row of their own after the others, which a state
+-- driver hides in combat. Nothing shows in it before combat ends, so it needs no plain icons.
+local calmRow = NewButtonRow(UIParent, 1)
+
+function calmRow.place()
+  PlaceSelfRow(calmRow.panel, selfRow.shown * (ICON_SIZE + ICON_GAP))
+  if not calmRow.driven then
+    calmRow.driven = true
+    RegisterStateDriver(calmRow.panel, "visibility", "[combat] hide; show")
+  end
+end
+
+function selfRow.place()
+  PlaceSelfRow(selfRow.panel, 0)
+end
+
+-- Runs out of combat only, as every layout does.
+function selfRow.onLayout()
+  ShiftSelfPlain()
+  calmRow.place()
+end
 
 -- The public API. id names the reminder; adding an id again updates it.
 -- info.icon:       texture path or file id.
@@ -984,6 +1011,9 @@ selfRow.place = PlaceSelfRow
 -- info.desaturate: false to show the icon in full colour, unlit.
 -- info.resting:    true to show it in rested areas and while mounted too, where reminders
 --                  are hidden.
+-- info.combat:     false for one that's no use in combat: it sits after the others, and is
+--                  hidden in combat.
+-- info.order:      a number; lower ones come first, and without one (0) the oldest does.
 -- Upkeep.KeepBuff comes further down, with the self buffs.
 Upkeep = Upkeep or {}
 
@@ -991,11 +1021,14 @@ function Upkeep.AddReminder(id, info)
   if type(id) ~= "string" or type(info) ~= "table" then
     error("Usage: Upkeep.AddReminder(id, info) with a string id and an info table", 2)
   end
-  RowAdd(selfRow, id, info)
+  local calm = info.combat == false
+  RowRemove(calm and selfRow or calmRow, id)
+  RowAdd(calm and calmRow or selfRow, id, info)
 end
 
 function Upkeep.RemoveReminder(id)
   RowRemove(selfRow, id)
+  RowRemove(calmRow, id)
 end
 
 local selfAuras, selfView, selfList = {}, {}, {}
@@ -1242,58 +1275,102 @@ local function TooltipEnchant(slot)
   if ok then return option, rank, exp, line end
 end
 
--- The buff frame's enchant button for a weapon: true and its expiry if shown, false if
--- not, nil if the buff frame cannot be read. Unlike your other buffs it stays readable
--- in combat, and it belongs to one weapon slot, so it can be trusted there.
-local function EnchantButton(slot)
+-- When each temporary enchant on a weapon ends, from the buff frame's buttons: a list (0 for
+-- one without a time), empty when there are none, nil if the buff frame cannot be read.
+-- Unlike your other buffs they stay readable in combat, and they belong to one weapon slot,
+-- so they can be trusted there. They don't say which enchant is which.
+local function EnchantButtons(slot)
   local bf = BuffFrame
   local container = bf and bf.AuraContainer
   if not (container and container.GetChildren) then return end
-  local ok, shown, exp = pcall(function()
+  local ok, ends = pcall(function()
     -- A hidden or collapsed buff frame hides its buttons too, which proves nothing.
     if not bf:IsVisible() then return nil end
     if bf.IsExpanded and not bf:IsExpanded() then return nil end
+    local found = {}
     for _, child in ipairs({ container:GetChildren() }) do
       local auraType, info = child.auraType, child.buttonInfo
       if not isSecret(auraType) and auraType == "TempEnchant" and child:IsShown()
         and type(info) == "table" and not isSecret(info.ID) and info.ID == slot then
         local e = info.expirationTime
-        return true, not isSecret(e) and type(e) == "number" and e > 0 and e or nil
+        found[#found + 1] = not isSecret(e) and type(e) == "number" and e > 0 and e or 0
       end
     end
-    return false
+    return found
   end)
-  if ok then return shown, exp end
+  if ok then return ends end
 end
 
-local function ReadWeapon(slot)
-  if not UnitAffectingCombat("player") then
-    local option, rank, exp = TooltipEnchant(slot)
-    if option then
-      weaponLast[slot] = option
-      -- The tooltip gives whole minutes; the button's expiry is exact. When they're further
-      -- apart than that, the button is for another enchant on the weapon.
-      local _, buttonExp = EnchantButton(slot)
-      if not exp or (buttonExp and math.abs(buttonExp - exp) <= 60) then exp = buttonExp end
-      weaponState[slot] = { option = option, rank = rank, exp = exp }
-      return
-    elseif option == false then
-      weaponState[slot] = false
+-- An imbue, a sharpening stone and a totem's enchant can all be on one weapon, each with a
+-- button. Out of combat the tooltip names yours, and its time says which button is yours; the
+-- others' ends are remembered, so that in combat, with no names, yours can still be told from
+-- them.
+local ReadWeapon
+do
+  local SAME = 5        -- seconds two readings of one enchant's end can differ
+  local MINUTE = 60     -- the same, when one of them is the tooltip's whole minutes
+  local FRESH = 5 * 60  -- an enchant put on in combat has at least this long left
+  local others = {}     -- slot -> the ends of the enchants on it that aren't yours
+
+  -- Takes the end nearest to exp, at most range away, out of ends and returns it.
+  local function Take(ends, exp, range)
+    local best
+    for i, e in ipairs(ends) do
+      local off = math.abs(e - exp)
+      if off <= range and (not best or off < math.abs(ends[best] - exp)) then best = i end
+    end
+    return best and table.remove(ends, best)
+  end
+
+  function ReadWeapon(slot)
+    local ends = EnchantButtons(slot)
+    if not UnitAffectingCombat("player") then
+      local option, rank, exp = TooltipEnchant(slot)
+      if option then
+        weaponLast[slot] = option
+        local exact
+        if ends then
+          if exp then
+            exact = Take(ends, exp, MINUTE)
+          elseif #ends == 1 then
+            exact = table.remove(ends)
+            if exact == 0 then exact = nil end
+          else
+            wipe(ends)  -- no telling which is yours
+          end
+          others[slot] = ends
+        end
+        weaponState[slot] = { option = option, rank = rank, exp = exact or exp, rough = not exact }
+        return
+      elseif option == false then
+        weaponState[slot] = false
+        others[slot] = ends or others[slot]
+        return
+      end
+    end
+    -- In combat, or with the tooltip unreadable: the buttons that aren't another enchant's.
+    -- They show yours ending - poison charges running out mid-fight - and being put on. A
+    -- stone put on in combat, after yours ran out, still passes for yours.
+    if not ends then return end
+    local st = weaponState[slot]
+    local mine = st and st.exp and Take(ends, st.exp, st.rough and MINUTE or SAME)
+    if mine then
+      st.exp, st.rough = mine, nil
       return
     end
-  end
-  -- In combat, or with the tooltip unreadable: the enchant button. It cannot tell your
-  -- enchant from a whetstone, but it does show one ending - poison charges running out
-  -- mid-fight - and one being applied.
-  local shown, exp = EnchantButton(slot)
-  if shown == nil then return end
-  local st = weaponState[slot]
-  if not shown then
-    weaponState[slot] = false
-  elseif st then
-    st.exp = exp or st.exp
-  else
-    weaponState[slot] = { exp = exp }
+    for _, e in ipairs(others[slot] or {}) do Take(ends, e, SAME) end
+    local last
+    for _, e in ipairs(ends) do
+      if not last or e > last then last = e end
+    end
+    -- With an earlier reading to go by, a short one is a totem's, renewed every few seconds.
+    local seen = st == false or st and st.exp
+    if last and last > 0 and seen and last - GetTime() < FRESH then last = nil end
+    if not last then
+      weaponState[slot] = false
+    else
+      weaponState[slot] = { option = st and st.option, rank = st and st.rank, exp = last > 0 and last or nil }
+    end
   end
 end
 
@@ -1830,6 +1907,7 @@ local function UpdateSelf()
   local combat, pulse = UnitAffectingCombat("player"), Pulse()
   DrawPlainRow(selfPlain, Pending(selfRow, selfPending), combat, pulse)
   DrawRow(selfRow, combat, pulse)
+  DrawRow(calmRow, combat, pulse)
 end
 
 --------------------------------------------------------------------------------
@@ -2087,12 +2165,12 @@ local function Debug()
     print("Upkeep: weapon enchants available = " .. (#names > 0 and table.concat(names, ", ") or "none"))
     for _, slot in ipairs(WEAPON_SLOTS) do
       local option, rank, exp, line = TooltipEnchant(slot)
-      local shown = EnchantButton(slot)
+      local ends = EnchantButtons(slot)
       local st = weaponState[slot]
-      print(string.format("Upkeep: slot %d weapon=%s tooltip=%s rank=%s left=%s (%s) button=%s state=%s",
+      print(string.format("Upkeep: slot %d weapon=%s tooltip=%s rank=%s left=%s (%s) buttons=%s state=%s",
         slot, tostring(HasWeapon(slot)),
         tostring(option and weaponOptions[option].tooltip or option), tostring(rank),
-        exp and string.format("%.0fs", exp - GetTime()) or "nil", tostring(line), tostring(shown),
+        exp and string.format("%.0fs", exp - GetTime()) or "nil", tostring(line), tostring(ends and #ends),
         st == nil and "not read yet" or (st and tostring(st.option and weaponOptions[st.option].tooltip or "enchanted") or "none")))
       -- The full tooltip, to check how an enchant's line reads on this client.
       if HasWeapon(slot) then
