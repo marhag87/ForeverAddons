@@ -458,6 +458,9 @@ local function KnownSpell(spell)
 	end
 end
 
+-- Whether your spells have had time to load, so one that isn't known is really gone.
+local spellsLoaded = false
+
 local function ScanSpells()
 	if not meKey or InCombatLockdown() then
 		return
@@ -477,6 +480,9 @@ local function ScanSpells()
 				changed = Put(cds, id, { n = Try(C_Spell.GetSpellName, spellID) or spell.name,
 					i = Try(C_Spell.GetSpellTexture, spellID), e = ends, p = spell.profession }) or changed
 			end
+		elseif spellsLoaded and cds["s" .. spell.id] then
+			cds["s" .. spell.id] = nil -- unlearned, such as a talent you've specced out of
+			changed = true
 		end
 	end
 	if changed then
@@ -900,6 +906,7 @@ events:RegisterEvent("TRADE_SKILL_LIST_UPDATE")
 events:RegisterEvent("BAG_UPDATE_COOLDOWN")
 events:RegisterEvent("BAG_UPDATE_DELAYED")
 events:RegisterEvent("SPELL_UPDATE_COOLDOWN")
+events:RegisterEvent("SPELLS_CHANGED") -- learned or unlearned
 events:RegisterEvent("PLAYER_REGEN_ENABLED")
 events:RegisterUnitEvent("UNIT_SPELLCAST_SUCCEEDED", "player")
 events:SetScript("OnEvent", function(_, event, arg, ...)
@@ -948,12 +955,16 @@ events:SetScript("OnEvent", function(_, event, arg, ...)
 		C_Timer.NewTicker(1, Refresh)
 	elseif event == "PLAYER_ENTERING_WORLD" then
 		Soon(ScanItems, 5)
-		Soon(ScanSpells, 5)
+		spellsLoaded = false
+		C_Timer.After(5, function()
+			spellsLoaded = true
+			ScanSpells()
+		end)
 	elseif event == "TRADE_SKILL_SHOW" or event == "TRADE_SKILL_LIST_UPDATE" then
 		Soon(ScanRecipes)
 	elseif event == "BAG_UPDATE_COOLDOWN" or event == "BAG_UPDATE_DELAYED" then
 		Soon(ScanItems, 1)
-	elseif event == "SPELL_UPDATE_COOLDOWN" or event == "PLAYER_REGEN_ENABLED" then
+	elseif event == "SPELL_UPDATE_COOLDOWN" or event == "SPELLS_CHANGED" or event == "PLAYER_REGEN_ENABLED" then
 		Soon(ScanSpells, 1)
 	elseif event == "UNIT_SPELLCAST_SUCCEEDED" then
 		-- A craft: its cooldown shows a moment later, and the list update may come first.

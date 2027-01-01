@@ -524,5 +524,31 @@ calls = #linkCalls
 Fire("UNIT_SPELLCAST_SUCCEEDED", "player", "guid", 116) -- Frostbolt
 Advance(2)
 Check("a spell that isn't a cooldown recipe changes nothing", #linkCalls == calls)
+
+-- Specced out of Dedicated Study: its line goes, but not before the spells have loaded.
+Check("Dedicated Study still listed", Mine().s1225469 ~= nil)
+known[1225469] = nil
+Fire("PLAYER_ENTERING_WORLD", false, true)
+Fire("SPELL_UPDATE_COOLDOWN")
+Advance(2)
+Check("kept while the spells may still be loading", Mine().s1225469 ~= nil)
+known[1225469] = true
+Advance(5)
+Check("kept once they've loaded", Mine().s1225469 ~= nil)
+calls = #linkCalls
+known[1225469] = nil
+Fire("SPELLS_CHANGED")
+Advance(2)
+Check("unlearned: the line goes", Mine().s1225469 == nil)
+Check("the other accounts are told", #linkCalls == calls + 1, #linkCalls - calls)
+Check("the others stay", Mine().i15846 ~= nil and Mine().r17187 ~= nil)
+known[1225469] = true
+Fire("SPELLS_CHANGED")
+Advance(2)
+Check("learned again: it's back", Mine().s1225469 ~= nil)
+known[1225469] = nil
+Fire("PLAYER_ENTERING_WORLD", true, false)
+Advance(6)
+Check("unlearned before login: it goes too", Mine().s1225469 == nil)
 env.SlashCmdList.CRAFTTIMERS("debug")
 print(failed and "FAILED" or "ok")
