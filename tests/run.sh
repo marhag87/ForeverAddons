@@ -48,4 +48,5 @@ run glimmer_test Glimmer/Glimmer.lua
 run zeppelinsigns_test ZeppelinSigns/ZeppelinSigns.lua
 run moneytotal_test CombinedBagOrder/MoneyTotal.lua
 run ridebell_test RideBell/RideBell.lua
+run handinxp_test HandInXP/HandInXP.lua
 exit $fail

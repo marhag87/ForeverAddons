@@ -1,0 +1,7 @@
+## Interface: 16001
+## Title: HandInXP
+## Notes: Shows on the experience bar how much you'd get for handing in your finished quests: bright for those in the zone you're in, darker for the rest.
+## Author: Martin
+## Version: 1.0
+
+HandInXP.lua
