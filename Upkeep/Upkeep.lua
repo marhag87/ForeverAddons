@@ -233,11 +233,13 @@ local SEAL_PATTERN = "^Seal of"
 local FALLBACK_DURATION = 30  -- for timing a seal from your cast when its aura is unreadable
 
 local BAR_GAP = 18           -- between the player frame's health bar and the seal bar
-local BAR_FALLBACK_Y = -150  -- the seal bar's height from the screen's centre without one
+-- The seal bar. Its width and height on the screen (y, from the centre) are only for when there's
+-- no player frame to go by.
+local BAR = { height = 20, width = 220, y = -150 }
 
 local bar = CreateFrame("Frame", nil, UIParent)
-bar:SetSize(220, 20)
-bar:SetPoint("CENTER", 0, BAR_FALLBACK_Y)
+bar:SetSize(BAR.width, BAR.height)
+bar:SetPoint("CENTER", 0, BAR.y)
 bar:Hide()
 
 do
@@ -274,16 +276,17 @@ local function PlayerHealthBar()
   return hb
 end
 
--- As wide as the player frame's health bar, and just above it.
+-- As wide as the player frame's health bar, and just above it. By anchors only: the health
+-- bar's size, and that of anything anchored to it, can be hidden from addons, and comparing a
+-- hidden number is an error.
 local function PlaceBar()
   bar:ClearAllPoints()
   local hb = PlayerHealthBar()
-  local hbWidth = hb and hb:GetWidth()
-  if hbWidth and hbWidth > 0 then
-    bar:SetWidth(hbWidth * hb:GetEffectiveScale() / bar:GetEffectiveScale())
-    bar:SetPoint("BOTTOM", hb, "TOP", 0, BAR_GAP)
+  if hb then
+    bar:SetPoint("BOTTOMLEFT", hb, "TOPLEFT", 0, BAR_GAP)
+    bar:SetPoint("BOTTOMRIGHT", hb, "TOPRIGHT", 0, BAR_GAP)
   else
-    bar:SetPoint("CENTER", 0, BAR_FALLBACK_Y)
+    bar:SetPoint("CENTER", 0, BAR.y)
   end
 end
 
@@ -960,17 +963,15 @@ local function ShiftSelfPlain()
 end
 ShiftSelfPlain()
 
--- Out of combat only. Puts a button row where the seal bar's top-left corner is, matching
--- PlaceBar's arithmetic, or shift further right.
-local function PlaceSelfRow(panel, shift)
+-- Out of combat only. Puts the button row where the seal bar's top-left corner is, by the same
+-- anchors as PlaceBar's.
+function selfRow.place()
+  local panel, hb = selfRow.panel, PlayerHealthBar()
   panel:ClearAllPoints()
-  local hb = PlayerHealthBar()
-  local hbWidth = hb and hb:GetWidth()
-  local w, h = bar:GetWidth(), bar:GetHeight()
-  if hbWidth and hbWidth > 0 then
-    panel:SetPoint("BOTTOMLEFT", hb, "TOP", -w / 2 + shift, BAR_GAP + h + 2)
+  if hb then
+    panel:SetPoint("BOTTOMLEFT", hb, "TOPLEFT", 0, BAR_GAP + BAR.height + 2)
   else
-    panel:SetPoint("BOTTOMLEFT", UIParent, "CENTER", -w / 2 + shift, BAR_FALLBACK_Y + h / 2 + 2)
+    panel:SetPoint("BOTTOMLEFT", UIParent, "CENTER", -BAR.width / 2, BAR.y + BAR.height / 2 + 2)
   end
 end
 
@@ -979,15 +980,13 @@ end
 local calmRow = NewButtonRow(UIParent, 1)
 
 function calmRow.place()
-  PlaceSelfRow(calmRow.panel, selfRow.shown * (ICON_SIZE + ICON_GAP))
+  local shift = selfRow.shown * (ICON_SIZE + ICON_GAP)
+  calmRow.panel:ClearAllPoints()
+  calmRow.panel:SetPoint("BOTTOMLEFT", selfRow.panel, "BOTTOMLEFT", shift, 0)
   if not calmRow.driven then
     calmRow.driven = true
     RegisterStateDriver(calmRow.panel, "visibility", "[combat] hide; show")
   end
-end
-
-function selfRow.place()
-  PlaceSelfRow(selfRow.panel, 0)
 end
 
 -- Runs out of combat only, as every layout does.
@@ -2260,7 +2259,7 @@ events:SetScript("OnEvent", function(_, event, a1, a2, a3)
   if event == "PLAYER_LOGIN" then
     PlaceBar()
     resting = Resting()
-    -- Place the button rows now the bar has its size (held back if in combat).
+    -- Place the button rows now the player frame is there (held back if in combat).
     for _, row in ipairs(buttonRows) do
       row.placed = false
       LayoutRow(row)

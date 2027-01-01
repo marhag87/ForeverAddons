@@ -36,8 +36,8 @@ local function NewFrame(kind, name, parent, template)
     end
     if method == "IsShown" or method == "IsVisible" then return function(self) return self.shown end end
     if method == "SetPoint" then return function(self, ...) self.point = { ... } end end
-    if method == "GetWidth" then return function() return 100 end end
-    if method == "GetHeight" then return function() return 20 end end
+    -- Sizes may be hidden: a table stands in, as comparing or adding it is an error too.
+    if method == "GetWidth" or method == "GetHeight" then return function() return {} end end
     if method == "GetFrameLevel" then return function() return 1 end end
     if method == "GetEffectiveScale" then return function() return 1 end end
     if method == "CreateTexture" or method == "CreateFontString" then
@@ -233,10 +233,11 @@ for _, b in ipairs(buttons) do
   if b.shown and b.attrs.item == "c" then calm = b.parent end
 end
 Check("hidden in combat", calm.driver, "[combat] hide; show")
-Check("after the other's button", calm.point[4], -50 + 26)
+Check("after the other's button", calm.point[4], 26)
 env.Upkeep.RemoveReminder("own")
 Tick()
-Check("moves up when it goes", calm.point[4], -50)
+Check("beside the others' row", calm.point[2] ~= nil and calm.point[2].kind, "Frame")
+Check("moves up when it goes", calm.point[4], 0)
 combat, lockdown = true, true
 Add("d", 4)
 env.Upkeep.RemoveReminder("c")
